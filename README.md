@@ -4,35 +4,27 @@ Foundation for reusable networking components in Swift.
 
 ## Status
 
-ForgeKit is in its initial Swift 6 concurrency and CI/CD baseline stage. This repository currently provides the standalone Swift Package Manager scaffold, Swift 6 concurrency verification tests, and GitHub Actions CI/CD; no public networking APIs have been implemented yet.
+Initial Swift 6 concurrency and CI/CD baseline: standalone SwiftPM scaffold, Swift 6 concurrency verification tests, and GitHub Actions CI/CD. No public networking APIs exist yet.
 
 ## Requirements
 
-- Swift tools-version `6.3` (Swift 6.3.3+ with Xcode 26.6 on Apple platforms; verified on Swift 6.4.4 on Linux)
-- Swift 6 language mode on all targets (complete concurrency checking enabled inherently)
-- `NonisolatedNonsendingByDefault` enabled consistently for library and test targets via safe `SwiftSetting`s (no `unsafeFlags`, no global `@MainActor` default isolation)
-- macOS 13+ / iOS 15+ (plus Linux via SwiftPM)
-- No external dependencies
+- Swift tools-version `6.3` (CI verified on **Xcode 26.6 / Apple Swift 6.3.3** on macOS & iOS and **Swift 6.4.4** on Linux)
+- Swift 6 language mode and `NonisolatedNonsendingByDefault` on all targets (no `unsafeFlags`, no global `@MainActor` default isolation)
+- macOS 13+ / iOS 15+ (plus Linux via SwiftPM), no external dependencies
 
 ## Concurrency Policy
 
-All targets in `ForgeKit` are configured with Swift 6 language mode and the `NonisolatedNonsendingByDefault` upcoming feature:
+All targets use Swift 6 strict concurrency with `NonisolatedNonsendingByDefault`:
 
-- **`async`/`await`**: Use native `async`/`await` APIs as the standard asynchronous contract; avoid completion-handler wrappers and blocking waits.
-- **`Sendable`**: All values crossing isolation boundaries must be safely `Sendable` under Swift 6 strict concurrency checking. Do not introduce `@unchecked Sendable` or `nonisolated(unsafe)` in the baseline.
-- **Actor isolation & caller-isolation inheritance**: Do not enable global `@MainActor` default isolation. Isolate mutable shared state inside explicit `actor` types. With `NonisolatedNonsendingByDefault`, plain `nonisolated async` functions inherit the caller's isolation by default instead of hopping off the caller's actor.
-- **Explicit `@concurrent` where needed**: Functions that intentionally need to leave the caller's actor and execute on the concurrent executor pool (for example, CPU-bound or parallel background work) must opt in explicitly with `@concurrent`.
-- **Structured child tasks & cancellation**: Prefer structured concurrency (`async let`, `withTaskGroup`, `withThrowingTaskGroup`) over unstructured tasks, and avoid `Task.detached`. Support cooperative cancellation deterministically via `Task.isCancelled`, `Task.checkCancellation()`, and `withTaskCancellationHandler` without relying on sleep-based synchronization.
+- **`async`/`await`**: Use native `async`/`await` APIs; avoid completion-handler wrappers and blocking waits.
+- **`Sendable`**: Values crossing isolation boundaries must be safely `Sendable`; do not introduce `@unchecked Sendable` or `nonisolated(unsafe)` in the baseline.
+- **Isolation**: No global `@MainActor` default isolation. Isolate shared mutable state in explicit `actor` types; plain `nonisolated async` functions inherit caller isolation by default.
+- **`@concurrent`**: Opt in explicitly with `@concurrent` when work should leave the caller's actor for the concurrent pool.
+- **Structured tasks & cancellation**: Prefer structured concurrency (`async let`, task groups) over unstructured tasks and avoid `Task.detached`. Support deterministic cooperative cancellation without sleep-based sync.
 
 ## Local Checks
 
-Open the package directly in Xcode:
-
-```bash
-open Package.swift
-```
-
-Or run local SwiftPM verification checks from the command line:
+Open `Package.swift` in Xcode, or run:
 
 ```bash
 swift package describe
@@ -40,58 +32,47 @@ swift test --configuration debug -Xswiftc -warnings-as-errors
 swift test --configuration release -Xswiftc -warnings-as-errors
 ```
 
-To verify the unsigned generic iOS device build locally on macOS with Xcode:
+Unsigned generic iOS device builds (macOS with Xcode 26.6):
 
 ```bash
-xcodebuild build \
-  -scheme ForgeKit \
-  -configuration Debug \
-  -destination 'generic/platform=iOS' \
-  -derivedDataPath .build/xcode-ios \
-  CODE_SIGNING_ALLOWED=NO \
-  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
-
-xcodebuild build \
-  -scheme ForgeKit \
-  -configuration Release \
-  -destination 'generic/platform=iOS' \
-  -derivedDataPath .build/xcode-ios \
-  CODE_SIGNING_ALLOWED=NO \
-  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+for config in Debug Release; do
+  xcodebuild build \
+    -scheme ForgeKit \
+    -configuration "${config}" \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath .build/xcode-ios \
+    CODE_SIGNING_ALLOWED=NO \
+    SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+done
 ```
 
 ## CI & Release Process
 
-CI and manual release publishing live in a single workflow: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
+Workflow: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
 ### Continuous Integration
 
-Runs automatically on `pull_request`, pushes to `main`, and manual `workflow_dispatch` on read-only hosted runners (`contents: read`, `persist-credentials: false`, pinned action SHA and container digest):
+Runs on `pull_request`, pushes to `main`, and `workflow_dispatch` on read-only runners (`contents: read`, `persist-credentials: false`, pinned action SHA and container digest). Both jobs verify `git HEAD == GITHUB_SHA`:
 
-- **macOS & iOS (`macos-26`, default Xcode 26.6)**: `swift package describe`, Debug & Release `swift test -Xswiftc -warnings-as-errors`, and unsigned Debug & Release generic iOS device builds (`CODE_SIGNING_ALLOWED=NO`, `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`).
-- **Linux (`ubuntu-24.04`, pinned `swift:6.4.4` container)**: verifies `Swift version 6.4.4`, `swift package describe`, and Debug & Release `swift test -Xswiftc -warnings-as-errors`.
+- **macOS & iOS (`macos-26`)**: pins `DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`, asserts **Xcode 26.6** and **Apple Swift 6.3.3**, runs `swift package describe`, Debug & Release `swift test -Xswiftc -warnings-as-errors`, and unsigned Debug & Release `generic/platform=iOS` builds (`CODE_SIGNING_ALLOWED=NO`, `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`).
+- **Linux (`ubuntu-24.04`, pinned `swift:6.4.4` container)**: asserts **Swift 6.4.4**, runs `swift package describe`, and Debug & Release `swift test -Xswiftc -warnings-as-errors`.
 
 ### Manual Release Steps
 
-Releases are never published automatically on push or tag creation. To publish a release:
+Releases are never published automatically on push or tag creation.
 
-1. Ensure the target commit is merged to `main` and create and push a stable SemVer tag (`vMAJOR.MINOR.PATCH`, annotated or lightweight) pointing to that exact `main` commit SHA.
-2. Run a **read-only dry run** via **Actions → CI / CD → Run workflow** on `main` with:
-   - `tag`: `vMAJOR.MINOR.PATCH`
-   - `publish`: `false` (default)
-   This executes both CI jobs on `main` and runs `release-verify` (`contents: read`, no repo checkout) to confirm the tag, `main` HEAD SHA, and absence of an existing release.
-3. Run the **publish** workflow via **Actions → CI / CD → Run workflow** on `main` with:
-   - `tag`: `vMAJOR.MINOR.PATCH`
-   - `publish`: `true`
-   Only after `macos`, `linux`, and `release-verify` succeed on the same commit SHA does `release-publish` recheck all preconditions via `gh api` and publish the GitHub source release using `gh release create --verify-tag --generate-notes`.
+> **Important (SwiftPM & Tag Protection):** SwiftPM discovers package versions directly from Git tags, so pushing a `vMAJOR.MINOR.PATCH` tag makes that version resolvable by SwiftPM consumers **before** the GitHub Release is published. Protect `v*` tags with repository tag protection / rulesets to prevent unauthorized creation, retargeting, or deletion.
 
-### Release Limits and Safeguards
+1. Merge the target commit to `main`, then create and push a preexisting stable SemVer tag (`vMAJOR.MINOR.PATCH`, annotated or lightweight) pointing to that exact `main` commit SHA.
+2. **Dry run**: run **Actions → CI / CD → Run workflow** on `main` with `tag: vMAJOR.MINOR.PATCH` and `publish: false` (default). Runs both CI jobs and read-only `release-verify` (no checkout).
+3. **Publish**: run the same workflow on `main` with `tag: vMAJOR.MINOR.PATCH` and `publish: true`. After `macos`, `linux`, and `release-verify` pass on the same SHA, `release-publish` (`contents: write`, no checkout) repeats the exact tag/`main`/release verification immediately before `gh release create --verify-tag --generate-notes`.
 
-- **Branch restriction**: Only `refs/heads/main` is eligible for release verification and publishing; moved `main` (`HEAD != tested SHA`) is rejected.
-- **Tag restriction**: Only preexisting stable `vMAJOR.MINOR.PATCH` tags pointing to the exact tested `main` commit SHA (including dereferenced annotated tags) are accepted. Missing, invalid, prerelease, build-metadata, or mismatched tags are rejected, and CI never creates tags.
-- **Idempotency / no overwrite**: Existing GitHub releases (published or draft) for the target tag are rejected.
-- **Least privilege**: Only the gated `release-publish` job has `contents: write`. It performs no repository checkout and runs no repository build code; all workflow inputs are passed through environment variables with no direct expression interpolation in shell scripts.
-- **Scope**: Currently publishes a GitHub source release with generated release notes only (no prebuilt binaries, XCFrameworks, or package registry publication).
+### Safeguards & Scope
+
+- **Branch & tag checks**: `refs/heads/main` only with `HEAD == tested SHA`; preexisting stable `vMAJOR.MINOR.PATCH` tags only (annotated tags dereferenced to the exact tested commit). CI never creates tags.
+- **No overwrite**: Rejects any existing published or draft GitHub Release for the target tag.
+- **Least privilege**: Only `release-publish` has `contents: write`; release jobs perform no checkout or build and pass all inputs via `env`.
+- **Scope**: Publishes a GitHub source release with generated notes only (no binaries, XCFrameworks, or registry publication).
 
 ## License
 
