@@ -4,29 +4,75 @@ Foundation for reusable networking components in Swift.
 
 ## Status
 
-ForgeKit is in its initial bootstrap stage. This repository currently provides the minimal Swift Package Manager layout and an import smoke test; no public networking APIs have been implemented yet.
+Initial Swift 6 concurrency and CI/CD baseline: standalone SwiftPM scaffold, Swift 6 concurrency verification tests, and GitHub Actions CI/CD. No public networking APIs exist yet.
 
 ## Requirements
 
-- Swift 5.9+
-- macOS 13+ / iOS 15+
-- No external dependencies
+- Swift tools-version `6.3` (CI verified on **Xcode 26.6 / Apple Swift 6.3.3** on macOS & iOS and **Swift 6.4.4** on Linux)
+- Swift 6 language mode and `NonisolatedNonsendingByDefault` on all targets (no `unsafeFlags`, no global `@MainActor` default isolation)
+- macOS 13+ / iOS 15+ (plus Linux via SwiftPM), no external dependencies
 
-## Opening and Testing
+## Concurrency Policy
 
-Open the package directly in Xcode:
+All targets use Swift 6 strict concurrency with `NonisolatedNonsendingByDefault`:
 
-```bash
-open Package.swift
-```
+- **`async`/`await`**: Use native `async`/`await` APIs; avoid completion-handler wrappers and blocking waits.
+- **`Sendable`**: Values crossing isolation boundaries must be safely `Sendable`; do not introduce `@unchecked Sendable` or `nonisolated(unsafe)` in the baseline.
+- **Isolation**: No global `@MainActor` default isolation. Isolate shared mutable state in explicit `actor` types; plain `nonisolated async` functions inherit caller isolation by default.
+- **`@concurrent`**: Opt in explicitly with `@concurrent` when work should leave the caller's actor for the concurrent pool.
+- **Structured tasks & cancellation**: Prefer structured concurrency (`async let`, task groups) over unstructured tasks and avoid `Task.detached`. Support deterministic cooperative cancellation without sleep-based sync.
 
-Or inspect and test from the command line using Swift Package Manager:
+## Local Checks
+
+Open `Package.swift` in Xcode, or run:
 
 ```bash
 swift package describe
-swift test
-swift test -c release
+swift test --configuration debug -Xswiftc -warnings-as-errors
+swift test --configuration release -Xswiftc -warnings-as-errors
 ```
+
+Unsigned generic iOS device builds (macOS with Xcode 26.6):
+
+```bash
+for config in Debug Release; do
+  xcodebuild build \
+    -scheme ForgeKit \
+    -configuration "${config}" \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath .build/xcode-ios \
+    CODE_SIGNING_ALLOWED=NO \
+    SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+done
+```
+
+## CI & Release Process
+
+Workflow: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
+
+### Continuous Integration
+
+Runs on `pull_request`, pushes to `main`, and `workflow_dispatch` on read-only runners (`contents: read`, `persist-credentials: false`, pinned action SHA and container digest). Both jobs verify `git HEAD == GITHUB_SHA`:
+
+- **macOS & iOS (`macos-26`)**: pins `DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`, asserts **Xcode 26.6** and **Apple Swift 6.3.3**, runs `swift package describe`, Debug & Release `swift test -Xswiftc -warnings-as-errors`, and unsigned Debug & Release `generic/platform=iOS` builds (`CODE_SIGNING_ALLOWED=NO`, `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`).
+- **Linux (`ubuntu-24.04`, pinned `swift:6.4.4` container)**: asserts **Swift 6.4.4**, runs `swift package describe`, and Debug & Release `swift test -Xswiftc -warnings-as-errors`.
+
+### Manual Release Steps
+
+Releases are never published automatically on push or tag creation.
+
+> **Important (SwiftPM & Tag Protection):** SwiftPM discovers package versions directly from Git tags, so pushing a `vMAJOR.MINOR.PATCH` tag makes that version resolvable by SwiftPM consumers **before** the GitHub Release is published. Protect `v*` tags with repository tag protection / rulesets to prevent unauthorized creation, retargeting, or deletion.
+
+1. Merge the target commit to `main`, then create and push a preexisting stable SemVer tag (`vMAJOR.MINOR.PATCH`, annotated or lightweight) pointing to that exact `main` commit SHA.
+2. **Dry run**: run **Actions → CI / CD → Run workflow** on `main` with `tag: vMAJOR.MINOR.PATCH` and `publish: false` (default). Runs both CI jobs and read-only `release-verify` (no checkout).
+3. **Publish**: run the same workflow on `main` with `tag: vMAJOR.MINOR.PATCH` and `publish: true`. After `macos`, `linux`, and `release-verify` pass on the same SHA, `release-publish` (`contents: write`, no checkout) repeats the exact tag/`main`/release verification immediately before `gh release create --verify-tag --generate-notes`.
+
+### Safeguards & Scope
+
+- **Branch & tag checks**: `refs/heads/main` only with `HEAD == tested SHA`; preexisting stable `vMAJOR.MINOR.PATCH` tags only (annotated tags dereferenced to the exact tested commit). CI never creates tags.
+- **No overwrite**: Rejects any existing published or draft GitHub Release for the target tag.
+- **Least privilege**: Only `release-publish` has `contents: write`; release jobs perform no checkout or build and pass all inputs via `env`.
+- **Scope**: Publishes a GitHub source release with generated notes only (no binaries, XCFrameworks, or registry publication).
 
 ## License
 

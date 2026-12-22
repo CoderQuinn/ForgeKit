@@ -1,0 +1,366 @@
+name: CI / CD
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Preexisting stable release tag (vMAJOR.MINOR.PATCH) for dry-run or publish"
+        required: false
+        type: string
+        default: ""
+      publish:
+        description: "Publish GitHub source release from main after CI passes (false = read-only dry run)"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  macos:
+    name: macOS & iOS (Xcode 26.6)
+    runs-on: macos-26
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify checked-out SHA and Xcode 26.6 / Apple Swift 6.3.3 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked_out_head="$(git rev-parse HEAD)"
+          echo "Event: ${GITHUB_EVENT_NAME}"
+          echo "Ref: ${GITHUB_REF}"
+          echo "Tested SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "Checked-out HEAD: ${checked_out_head}"
+          if [ "${checked_out_head}" != "${GITHUB_SHA}" ]; then
+            echo "::error::Checked-out HEAD (${checked_out_head}) does not match GITHUB_SHA (${GITHUB_SHA})."
+            exit 1
+          fi
+
+          if [ ! -d "${DEVELOPER_DIR}" ]; then
+            echo "::error::Pinned DEVELOPER_DIR does not exist: ${DEVELOPER_DIR}"
+            exit 1
+          fi
+
+          developer_dir="$(xcode-select -p)"
+          printf 'Developer dir: %s\n' "${developer_dir}"
+          if [ "${developer_dir}" != "${DEVELOPER_DIR}" ]; then
+            echo "::error::Expected DEVELOPER_DIR '${DEVELOPER_DIR}', got '${developer_dir}'."
+            exit 1
+          fi
+
+          xcode_version_output="$(xcodebuild -version)"
+          printf '%s\n' "${xcode_version_output}"
+          if ! printf '%s\n' "${xcode_version_output}" | grep -Eq '^Xcode 26\.6[[:space:]]*$'; then
+            echo "::error::Expected Xcode 26.6, got: ${xcode_version_output}"
+            exit 1
+          fi
+
+          swift_version_output="$(swift --version)"
+          printf '%s\n' "${swift_version_output}"
+          if ! printf '%s\n' "${swift_version_output}" | grep -Eq 'Apple Swift version 6\.3\.3([[:space:]]|$)'; then
+            echo "::error::Expected Apple Swift version 6.3.3, got: ${swift_version_output}"
+            exit 1
+          fi
+
+      - name: Describe package
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift package describe
+
+      - name: Test Debug (Swift 6, warnings as errors)
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --configuration debug -Xswiftc -warnings-as-errors
+
+      - name: Test Release (Swift 6, warnings as errors)
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --configuration release -Xswiftc -warnings-as-errors
+
+      - name: Build unsigned generic iOS device (Debug and Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -scheme ForgeKit \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/xcode-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+          xcodebuild build \
+            -scheme ForgeKit \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/xcode-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+  linux:
+    name: Linux (Swift 6.4.4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    container:
+      image: swift:6.4.4@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify checked-out SHA and Swift 6.4.4 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked_out_head="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse --verify HEAD)"
+          echo "Event: ${GITHUB_EVENT_NAME}"
+          echo "Ref: ${GITHUB_REF}"
+          echo "Tested SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "Checked-out HEAD: ${checked_out_head}"
+          if [ "${checked_out_head}" != "${GITHUB_SHA}" ]; then
+            echo "::error::Checked-out HEAD (${checked_out_head}) does not match GITHUB_SHA (${GITHUB_SHA})."
+            exit 1
+          fi
+
+          swift_version_output="$(swift --version)"
+          printf '%s\n' "${swift_version_output}"
+          if ! printf '%s\n' "${swift_version_output}" | grep -Eq 'Swift version 6\.4\.4([[:space:]]|$)'; then
+            echo "::error::Expected Swift version 6.4.4, got: ${swift_version_output}"
+            exit 1
+          fi
+
+      - name: Describe package
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift package describe
+
+      - name: Test Debug (Swift 6, warnings as errors)
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --configuration debug -Xswiftc -warnings-as-errors
+
+      - name: Test Release (Swift 6, warnings as errors)
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --configuration release -Xswiftc -warnings-as-errors
+
+  release-verify:
+    name: Verify Release Preconditions (Read-Only)
+    needs:
+      - macos
+      - linux
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.tag != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - &verify_release_preconditions
+        name: Verify release tag, main SHA, and absence of existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_PUBLISH: ${{ inputs.publish }}
+          TESTED_SHA: ${{ github.sha }}
+          TESTED_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          echo "Tested SHA: ${TESTED_SHA}"
+          echo "Tested Ref: ${TESTED_REF}"
+          echo "Requested Tag: ${RELEASE_TAG}"
+          echo "Publish Requested: ${RELEASE_PUBLISH}"
+
+          if [ "${TESTED_REF}" != "refs/heads/main" ]; then
+            echo "::error::Release verification and publishing are only allowed from refs/heads/main (got '${TESTED_REF}')."
+            exit 1
+          fi
+
+          if [[ ! "${TESTED_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unexpected tested commit SHA format: '${TESTED_SHA}'."
+            exit 1
+          fi
+
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "::error::A preexisting stable tag (vMAJOR.MINOR.PATCH) is required."
+            exit 1
+          fi
+
+          if [[ ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid tag '${RELEASE_TAG}'. Expected stable SemVer format vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+          if ! main_ref_json="$(gh api "repos/${GH_REPO}/git/ref/heads/main" 2>&1)"; then
+            echo "::error::Failed to query refs/heads/main in ${GH_REPO}: ${main_ref_json}"
+            exit 1
+          fi
+
+          if [ "$(printf '%s\n' "${main_ref_json}" | jq -r 'type')" != "object" ]; then
+            echo "::error::Unexpected non-object response for refs/heads/main."
+            exit 1
+          fi
+
+          main_ref_name="$(printf '%s\n' "${main_ref_json}" | jq -er '.ref')"
+          main_obj_type="$(printf '%s\n' "${main_ref_json}" | jq -er '.object.type')"
+          main_head_sha="$(printf '%s\n' "${main_ref_json}" | jq -er '.object.sha')"
+
+          if [ "${main_ref_name}" != "refs/heads/main" ] || [ "${main_obj_type}" != "commit" ]; then
+            echo "::error::Unexpected main ref metadata (ref='${main_ref_name}', type='${main_obj_type}')."
+            exit 1
+          fi
+
+          if [ "${main_head_sha}" != "${TESTED_SHA}" ]; then
+            echo "::error::Branch main has moved: current HEAD is ${main_head_sha}, tested SHA is ${TESTED_SHA}."
+            exit 1
+          fi
+
+          if ! tag_ref_json="$(gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
+            echo "::error::Tag '${RELEASE_TAG}' does not exist in ${GH_REPO} or could not be fetched: ${tag_ref_json}"
+            exit 1
+          fi
+
+          if [ "$(printf '%s\n' "${tag_ref_json}" | jq -r 'type')" != "object" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' does not exist as an exact tag ref in ${GH_REPO}."
+            exit 1
+          fi
+
+          tag_ref_name="$(printf '%s\n' "${tag_ref_json}" | jq -er '.ref')"
+          if [ "${tag_ref_name}" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "::error::Unexpected tag ref '${tag_ref_name}' (expected 'refs/tags/${RELEASE_TAG}')."
+            exit 1
+          fi
+
+          obj_type="$(printf '%s\n' "${tag_ref_json}" | jq -er '.object.type')"
+          obj_sha="$(printf '%s\n' "${tag_ref_json}" | jq -er '.object.sha')"
+
+          hops=0
+          while [ "${obj_type}" = "tag" ]; do
+            hops=$((hops + 1))
+            if [ "${hops}" -gt 5 ]; then
+              echo "::error::Tag '${RELEASE_TAG}' exceeded annotated-tag dereference limit."
+              exit 1
+            fi
+            if [[ ! "${obj_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Unexpected tag object SHA '${obj_sha}'."
+              exit 1
+            fi
+            tag_obj_json="$(gh api "repos/${GH_REPO}/git/tags/${obj_sha}")"
+            obj_type="$(printf '%s\n' "${tag_obj_json}" | jq -er '.object.type')"
+            obj_sha="$(printf '%s\n' "${tag_obj_json}" | jq -er '.object.sha')"
+          done
+
+          if [ "${obj_type}" != "commit" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' resolves to '${obj_type}', expected 'commit'."
+            exit 1
+          fi
+
+          if [ "${obj_sha}" != "${TESTED_SHA}" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' points to commit ${obj_sha}, expected tested main SHA ${TESTED_SHA}."
+            exit 1
+          fi
+
+          release_status=0
+          release_response="$(gh api -i "repos/${GH_REPO}/releases/tags/${RELEASE_TAG}" 2>&1)" || release_status=$?
+          if [ "${release_status}" -eq 0 ]; then
+            echo "::error::A published GitHub release already exists for tag '${RELEASE_TAG}'."
+            exit 1
+          fi
+
+          http_code="$(printf '%s\n' "${release_response}" | tr -d '\r' | awk '$1 ~ /^HTTP\/[0-9.]+$/ && $2 ~ /^[0-9]{3}$/ { code=$2 } END { print code }')"
+          if [ "${http_code}" != "404" ]; then
+            echo "::error::Failed to check existing release for '${RELEASE_TAG}' (HTTP ${http_code:-unknown}): ${release_response}"
+            exit 1
+          fi
+
+          existing_release_id="$(
+            gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" \
+              | jq -r --arg tag "${RELEASE_TAG}" '[.[][] | select(.tag_name == $tag) | .id] | first // empty'
+          )"
+          if [ -n "${existing_release_id}" ]; then
+            echo "::error::An existing GitHub release (id=${existing_release_id}) already targets tag '${RELEASE_TAG}'."
+            exit 1
+          fi
+
+          if [ "${RELEASE_PUBLISH}" != "true" ]; then
+            echo "Dry run passed: tag '${RELEASE_TAG}' resolves to tested main SHA ${TESTED_SHA} with no existing release. Publish was not requested."
+          else
+            echo "Release preconditions verified for tag '${RELEASE_TAG}' at tested main SHA ${TESTED_SHA}."
+          fi
+
+  release-publish:
+    name: Publish GitHub Release
+    needs:
+      - macos
+      - linux
+      - release-verify
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - *verify_release_preconditions
+
+      - name: Publish GitHub source release
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_PUBLISH: ${{ inputs.publish }}
+          TESTED_SHA: ${{ github.sha }}
+          TESTED_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          if [ "${RELEASE_PUBLISH}" != "true" ]; then
+            echo "::error::Publish flag must be true."
+            exit 1
+          fi
+
+          if [ "${TESTED_REF}" != "refs/heads/main" ]; then
+            echo "::error::Publishing is only allowed from refs/heads/main (got '${TESTED_REF}')."
+            exit 1
+          fi
+
+          if [[ ! "${TESTED_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unexpected tested commit SHA format: '${TESTED_SHA}'."
+            exit 1
+          fi
+
+          if [[ ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid tag '${RELEASE_TAG}'. Expected stable SemVer format vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+          gh release create "${RELEASE_TAG}" \
+            --repo "${GH_REPO}" \
+            --verify-tag \
+            --title "${RELEASE_TAG}" \
+            --generate-notes
