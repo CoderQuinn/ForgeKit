@@ -1,6 +1,11 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.3
 
 import PackageDescription
+
+let sharedSwiftSettings: [SwiftSetting] = [
+    .swiftLanguageMode(.v6),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+]
 
 let package = Package(
     name: "ForgeKit",
@@ -16,11 +21,14 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "ForgeKit"
+            name: "ForgeKit",
+            swiftSettings: sharedSwiftSettings
         ),
         .testTarget(
             name: "ForgeKitTests",
-            dependencies: ["ForgeKit"]
+            dependencies: ["ForgeKit"],
+            swiftSettings: sharedSwiftSettings
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v6]
 )
