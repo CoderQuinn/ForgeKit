@@ -21,6 +21,8 @@ typedef os_log_type_t fl_log_type_t;
 #define FL_LOG_TYPE_ERROR   OS_LOG_TYPE_ERROR
 #define FL_LOG_TYPE_FAULT   OS_LOG_TYPE_FAULT
 #else
+#include <errno.h>
+#include <unistd.h>
 typedef const void *fl_log_sink_t;
 typedef unsigned char fl_log_type_t;
 #define FL_LOG_SINK_DEFAULT ((fl_log_sink_t)0)
@@ -501,6 +503,8 @@ FLLogCHandle FLLogCCreate(const char *subsystem, const char *category) {
     h->log = os_log_create(sub, cat);
 #else
     (void)sub;
+    /* Keep the category inside one bounded prefix, just like a field. */
+    if (!FLIsValidField(cat)) cat = "unknown";
     h->log = FL_LOG_SINK_DEFAULT;
 #endif
     free(defaultSubsystem);
@@ -544,11 +548,43 @@ void FLLogCDestroy(FLLogCHandle h) {
 
 /* ================= core emit ================= */
 
+#if !defined(__APPLE__)
+/* The redacted stack buffer may end mid-scalar. Compact it in place, keeping
+ * one byte for LF and replacing terminal controls and line breaks with spaces. */
+static size_t FLPrepareStderrLine(char *message) {
+    const unsigned char *src = (const unsigned char *)message;
+    size_t used = 0;
+    size_t remaining = strlen(message);
+    while (remaining) {
+        unsigned char c = *src;
+        if ((c >= 0x80 && c < 0xC2) || c > 0xF4) break;
+        size_t width = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        if (width > remaining) break;
+        for (size_t i = 1; i < width; i++) {
+            if ((src[i] & 0xC0) != 0x80) return used;
+        }
+        /* Reject overlong encodings, surrogates and values above U+10FFFF. */
+        if ((c == 0xE0 && src[1] < 0xA0) || (c == 0xED && src[1] >= 0xA0) ||
+            (c == 0xF0 && src[1] < 0x90) || (c == 0xF4 && src[1] >= 0x90)) break;
+        if (c < 0x20 || c == 0x7F || (c == 0xC2 && src[1] <= 0x9F) ||
+            (c == 0xE2 && src[1] == 0x80 && (src[2] == 0xA8 || src[2] == 0xA9))) {
+            message[used++] = ' ';
+        } else {
+            memmove(message + used, src, width);
+            used += width;
+        }
+        src += width;
+        remaining -= width;
+    }
+    return used;
+}
+#endif
+
 static void FLEmitPrepared(
     fl_log_sink_t log,
     FLLogLevel level,
     FLLogPrivacy privacy,
-    const char *message
+    char *message
 ) {
 #if defined(__APPLE__)
     if (FLLogCInternalIsPublic(privacy)) {
@@ -568,9 +604,21 @@ static void FLEmitPrepared(
     }
 #else
     (void)log;
-    (void)level;
-    (void)privacy;
-    (void)message;
+    if (!_is_public(privacy)) {
+        /* Never copy any caller-provided part of a private or unknown record. */
+        int n = snprintf(message, FL_LOG_MAX_BUF, "[%s] <private>", _level_string(level));
+        if (n < 0) return;
+    }
+    size_t length = FLPrepareStderrLine(message);
+    message[length++] = '\n';
+    /* Avoid a stdio lock during a handle borrow. Retry only the unwritten tail. */
+    while (length > 0) {
+        ssize_t n = write(STDERR_FILENO, message, length);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        message += n;
+        length -= (size_t)n;
+    }
 #endif
 }
 

@@ -397,20 +397,18 @@ struct FLLogTests {
         ])
     }
 
+    #if canImport(os)
     @Test("Unified logging backend accepts enabled, public, and private paths")
     func testUnifiedLoggingBackendSmoke() {
-        #if canImport(os)
         let backend = FLLogBackend.unifiedLogging(
             OSLog(subsystem: "com.forgelogkit.tests", category: "Backend")
         )
-        #else
-        let backend = FLLogBackend.portableDefault()
-        #endif
 
         _ = backend.isEnabled(.info)
         backend.emit(.info, .public, "public smoke")
         backend.emit(.error, .private, "private smoke")
     }
+    #endif
 
     @Test("Disabled levels do not evaluate autoclosures")
     func testDisabledLevelIsLazy() {
@@ -1316,6 +1314,124 @@ struct FLLogCTests {
         #expect(message?.hasPrefix("[Bounds] [INFO] ") == true)
     }
 }
+
+#if os(Linux)
+// Capture the actual file descriptors in a child process so parallel tests keep
+// their own stderr. Exact output checks also catch missing and duplicate writes.
+@Suite("Portable stderr logging")
+struct FLPortableLoggingTests {
+    @Test("Swift emits one safe line per event and hides the entire private record")
+    func swiftStandardError() async throws {
+        let result = try await #require(
+            processExitsWith: .success,
+            observing: [\.standardErrorContent, \.standardOutputContent]
+        ) {
+            let logger = FLLog(category: "Swift")
+            logger.debug("ready 100%")
+            logger.log(.info, "token=swift-canary\r\nnext", privacy: .public)
+            logger.warn("line\u{1B}[31m\u{2028}end")
+            logger.log(
+                .error, "password=canary", fields: FLLogFields(component: "net")!, privacy: .public
+            )
+            FLLog(category: "private-category").log(
+                .fault, "private-body", fields: FLLogFields(component: "private-field")!
+            )
+            FLLog(category: "fake]\n[ERROR").info("safe")
+            for level in FLLogLevel.allCases {
+                logger.log(level, "private-literal")
+            }
+        }
+
+        let expected = [
+            "[Swift][DEBUG] ready 100%",
+            "[Swift][INFO] token=<redacted>  next",
+            "[Swift][WARN] line [31m end",
+            "[Swift] [ERROR] [component=net] password=<redacted>",
+            "[FAULT] <private>",
+            "[unknown][INFO] safe",
+            "[DEBUG] <private>",
+            "[INFO] <private>",
+            "[WARN] <private>",
+            "[ERROR] <private>",
+            "[FAULT] <private>",
+        ].joined(separator: "\n") + "\n"
+        #expect(result.standardErrorContent == Array(expected.utf8))
+        #expect(result.standardOutputContent.isEmpty)
+    }
+
+    @Test("C literal, structured and variadic writes fail closed for non-public privacy")
+    func cStandardError() async throws {
+        let result = try await #require(
+            processExitsWith: .success,
+            observing: [\.standardErrorContent, \.standardOutputContent]
+        ) {
+            let handle = FLLogCCreate(nil, "Core")
+            defer { FLLogCDestroy(handle) }
+            FLLogCDebugH(handle, "value %s token=c-canary\r\nnext")
+            FLLogCLogH(handle, FL_LOG_LEVEL_INFO, FL_LOG_PRIVACY_PRIVATE, "private-body")
+            FLLogCLogH(
+                handle, FL_LOG_LEVEL_WARN, ForgeLogKitC.FLLogPrivacy(rawValue: 99), "invalid-body"
+            )
+            FLLogFields(component: "net")!.withCFields { fields in
+                FLLogCLogStructuredH(
+                    handle, FL_LOG_LEVEL_FAULT, FL_LOG_PRIVACY_PUBLIC, fields, "pwd=canary"
+                )
+                FLLogCLogStructuredH(
+                    handle, FL_LOG_LEVEL_WARN, FL_LOG_PRIVACY_PRIVATE, fields, "private-field"
+                )
+            }
+            FLLogCTestPrivateFormatted(handle)
+            FLLogCTestAllLevels(handle)
+            let injected = FLLogCCreate(nil, "fake]\n[ERROR")
+            defer { FLLogCDestroy(injected) }
+            FLLogCInfoH(injected, "line\u{1B}[31m\u{2028}end")
+            FLLogCInfoH(handle, nil)
+        }
+
+        let expected = [
+            "[Core] [DEBUG] value %s token=<redacted>  next",
+            "[INFO] <private>",
+            "[WARN] <private>",
+            "[Core] [FAULT] [component=net] pwd=<redacted>",
+            "[WARN] <private>",
+            "[ERROR] <private>",
+            "[Core] [DEBUG] Debug level test",
+            "[Core] [INFO] Info level test",
+            "[Core] [WARN] Warn level test",
+            "[Core] [ERROR] Error level test",
+            "[Core] [FAULT] Fault level test",
+            "[unknown] [INFO] line [31m end",
+        ].joined(separator: "\n") + "\n"
+        #expect(result.standardErrorContent == Array(expected.utf8))
+        #expect(result.standardOutputContent.isEmpty)
+    }
+
+    @Test("Public records are redacted before byte truncation and keep complete UTF-8")
+    func standardErrorBounds() async throws {
+        let result = try await #require(
+            processExitsWith: .success,
+            observing: [\.standardErrorContent]
+        ) {
+            let large = String(repeating: "x", count: Int(FL_LOG_MAX_BUF))
+            let body = "https://\(large)@example.org done"
+            FLLog(category: "S").info(body)
+            FLLogCInfoH(nil, body)
+            let unicode = String(repeating: "🚀", count: Int(FL_LOG_MAX_BUF))
+            FLLog(category: "S").info(unicode)
+            FLLogCInfoH(nil, unicode)
+        }
+
+        func boundedLine(_ prefix: String) -> String {
+            let remaining = Int(FL_LOG_MAX_BUF) - 1 - prefix.utf8.count
+            return prefix + String(repeating: "🚀", count: remaining / 4) + "\n"
+        }
+        let expected = "[S][INFO] https://<redacted>@example.org done\n" +
+            "[unknown] [INFO] https://<redacted>@example.org done\n" +
+            boundedLine("[S][INFO] ") + boundedLine("[unknown] [INFO] ")
+        #expect(result.standardErrorContent == Array(expected.utf8))
+    }
+}
+#endif
 
 /// Tests for FLConfig
 @Suite("FLConfig Tests", .serialized)

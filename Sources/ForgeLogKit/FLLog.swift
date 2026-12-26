@@ -14,12 +14,13 @@ internal typealias FLLogPlatformType = OSLogType
 #else
 internal struct FLLogPlatformType: Equatable, Sendable {
     let rawValue: UInt8
+    let level: FLLogLevel
 
-    static let `default` = Self(rawValue: 0x00)
-    static let info = Self(rawValue: 0x01)
-    static let debug = Self(rawValue: 0x02)
-    static let error = Self(rawValue: 0x10)
-    static let fault = Self(rawValue: 0x11)
+    static let `default` = Self(rawValue: 0x00, level: .warning)
+    static let info = Self(rawValue: 0x01, level: .info)
+    static let debug = Self(rawValue: 0x02, level: .debug)
+    static let error = Self(rawValue: 0x10, level: .error)
+    static let fault = Self(rawValue: 0x11, level: .fault)
 }
 #endif
 
@@ -97,7 +98,7 @@ public struct FLLogFields: Hashable, Sendable {
         self.correlationID = correlationID
     }
 
-    private static func isValid(_ value: String) -> Bool {
+    fileprivate static func isValid(_ value: String) -> Bool {
         guard (1 ... 64).contains(value.utf8.count) else { return false }
         return value.utf8.allSatisfy { byte in
             (byte >= 65 && byte <= 90) ||
@@ -166,14 +167,37 @@ internal struct FLLogBackend: @unchecked Sendable {
             }
         )
     }
-    #endif
-
+    #else
     static func portableDefault() -> Self {
         Self(
             isEnabled: { _ in true },
-            emit: { _, _, _ in }
+            emit: { type, privacy, prepared in
+                // Public messages have already passed through the shared redactor.
+                // Never recover a private level by parsing caller-controlled text.
+                let text: String
+                switch privacy {
+                case .private: text = "[\(type.level.label)] <private>"
+                case .public: text = prepared
+                }
+
+                let limit = Int(FL_LOG_MAX_BUF)
+                var line = Data()
+                line.reserveCapacity(limit)
+                for scalar in text.unicodeScalars {
+                    let safe: Unicode.Scalar
+                    switch scalar.value {
+                    case 0...31, 127...159, 0x2028, 0x2029: safe = " "
+                    default: safe = scalar
+                    }
+                    guard line.count + safe.utf8.count < limit else { break }
+                    line.append(contentsOf: safe.utf8)
+                }
+                line.append(0x0A)
+                try? FileHandle.standardError.write(contentsOf: line)
+            }
         )
     }
+    #endif
 }
 
 internal enum FLLogRedactor {
@@ -196,7 +220,7 @@ internal enum FLLogRedactor {
     }
 }
 
-/// A lightweight, concurrency-safe wrapper around Unified Logging.
+/// Uses Unified Logging on Apple platforms and bounded, single-line stderr elsewhere.
 public struct FLLog: Sendable {
     private let backend: FLLogBackend
     internal let subsystem: String
@@ -209,10 +233,12 @@ public struct FLLog: Sendable {
         let sub = subsystem ?? FLConfig.defaultSubsystem
         let cat = category ?? "Default"
         self.subsystem = sub
-        self.category = cat
         #if canImport(os)
+        self.category = cat
         backend = .unifiedLogging(OSLog(subsystem: sub, category: cat))
         #else
+        // A category must not be able to inject a prefix or crowd out the level.
+        self.category = FLLogFields.isValid(cat) ? cat : "unknown"
         backend = .portableDefault()
         #endif
     }
@@ -229,7 +255,7 @@ public struct FLLog: Sendable {
 
     // MARK: - Unified API
 
-    /// Returns whether Unified Logging currently enables the requested level.
+    /// Returns whether the current backend enables the requested level.
     @inline(__always)
     public func isEnabled(for level: FLLogLevel) -> Bool {
         backend.isEnabled(level.osLogType)
