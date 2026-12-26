@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -81,12 +82,71 @@ class BoundaryTests(unittest.TestCase):
                          "ForgeRuleCore/GeoMMDB/GeoMMDBBridge/GeoMMDBBridge.c",
                          "ForgeBaseC/include/forge_base.c", "ForgeLogKitC/FLLogC.c",
                          "Lwip/src/core/tcp.c", "Lwip/custom/include/lwipopts.h",
-                         "TunForgeCore/include/TunForgeCore.h"):
+                         "Lwip/src/core/inet_chksum.c", "Lwip/src/include/lwip/priv/tcp_priv.h",
+                         "Lwip/src/netif/slipif.c", "ForgeLogKitC/module.modulemap",
+                         "TunForgeCore/TFTCPConnection.m", "TunForgeCore/TFObjectRef.h",
+                         "TunForgeCore/include/module.modulemap", "TunForgeCore/include/TunForgeCore.h"):
             missing = ROOT / "Sources" / relative
             with self.subTest(file=relative), patch.object(
                 Path, "is_file", lambda p: p != missing and is_file(p)
             ), self.assertRaisesRegex(ValueError, missing.name):
                 audit.check_manifest(ROOT, self.dump)
+
+    def test_linux_checks_apple_inputs_even_without_apple_targets(self):
+        targets = [t for t in self.dump["targets"] if t["name"] not in audit.APPLE_ONLY]
+        linux = dict(self.dump, targets=targets)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(audit.sys, "platform", "linux"):
+            root = Path(tmp).resolve()
+            shutil.copytree(ROOT / "Sources", root / "Sources")
+            audit.check_manifest(root, linux)
+            for relative in ("Lwip/src/core/inet_chksum.c", "TunForgeCore/TFTCPConnection.m",
+                             "ForgeLogKitOC/FLLogOC.m", "Lwip/src/apps/http/httpd.c"):
+                path = root / "Sources" / relative
+                renamed = path.with_name("renamed" + path.suffix)
+                with self.subTest(file=relative):
+                    path.rename(renamed)
+                    try:
+                        with self.assertRaisesRegex(ValueError, path.name):
+                            audit.check_manifest(root, linux)
+                    finally:
+                        renamed.rename(path)
+
+    def test_native_source_selection_cannot_hide_an_import(self):
+        # Exercise the Apple selection rules on Linux as well.
+        for name, headers, omitted, remaining in (
+            ("Lwip", "custom/include", "src/core/inet_chksum.c", ["src/api", "custom"]),
+            ("TunForgeCore", "include", "TFTCPConnection.m", ["TFIPStack.m", "TunForgeLwIPRuntime.m"]),
+        ):
+            target = {"path": "Sources/" + name, "publicHeadersPath": headers,
+                      "exclude": ["src/netif/slipif.c", "src/apps/lwiperf", "src/apps/http"]
+                      if name == "Lwip" else []}
+            audit.check_native(ROOT, name, target)
+            for change in ({"exclude": target["exclude"] + [omitted]},
+                           {"exclude": target["exclude"] + [omitted.upper()]},
+                           {"exclude": target["exclude"] + [str(Path(omitted).parent)]},
+                           {"sources": remaining}, {"sources": []},
+                           {"resources": [{"path": omitted, "rule": {"copy": {}}}]}):
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    audit.check_native(ROOT, name, dict(target, **change))
+
+    def test_inventory_rejects_unlisted_and_substituted_native_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(ROOT / "Sources", root / "Sources")
+            path = root / "Sources/TunForgeCore/TFTCPConnection.m"
+            extra = path.with_name("Unexpected.m")
+            extra.write_text("void extra(void) {}\n")
+            with self.assertRaisesRegex(ValueError, "Unexpected.m"):
+                audit.check_manifest(root, self.dump)
+            extra.unlink()
+            for data in (b" \n", b"version https://git-lfs.github.com/spec/v1\n"):
+                path.write_bytes(data)
+                with self.subTest(data=data), self.assertRaisesRegex(ValueError, path.name):
+                    audit.check_manifest(root, self.dump)
+            path.unlink()
+            path.symlink_to("TFIPStack.m")
+            with self.assertRaisesRegex(ValueError, path.name):
+                audit.check_manifest(root, self.dump)
 
     def test_target_must_include_sources(self):
         for change in ({"sources": ["src/maxminddb.c"]}, {"exclude": ["src"]},
