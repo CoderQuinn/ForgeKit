@@ -297,6 +297,24 @@ static int FLMatchCredentialURL(
     return 1;
 }
 
+static size_t FLClampTokenEnd(
+    const char *input, size_t length, size_t start, size_t tokenEnd
+) {
+    for (size_t cursor = start; cursor < tokenEnd; cursor++) {
+        if (input[cursor] != '\'' && input[cursor] != '"' &&
+            cursor > 0 && FLIsNameCharacter(input[cursor - 1])) continue;
+        size_t valueStart, valueEnd;
+        char valueQuote;
+        if (!FLMatchSensitiveFieldAt(
+            input, length, cursor, &valueStart, &valueEnd, &valueQuote
+        )) continue;
+        size_t actualEnd = valueQuote && valueEnd < length ? valueEnd + 1 : valueEnd;
+        if (actualEnd > tokenEnd) return cursor;
+        cursor = actualEnd > cursor ? actualEnd - 1 : cursor;
+    }
+    return tokenEnd;
+}
+
 // A log field may look like part of userinfo. Mask the ambiguous prefix
 // and let the outer scanner consume the entire field, including any bytes
 // after '@'. Only split if the field actually spans the final '@'.
@@ -307,14 +325,37 @@ static size_t FLAdjacentFieldBoundary(
     size_t minNext = range.lastAt;
     size_t maxNext = range.lastAt;
     *coveredEnd = range.lastAt;
+
+    size_t startValue, startEnd;
+    char startQuote;
+    const FLSensitiveField *startField = FLMatchSensitiveFieldAt(
+        input, length, range.start, &startValue, &startEnd, &startQuote
+    );
+    if (startField && startValue <= range.lastAt) {
+        size_t tokenEnd = FLFieldValueEnd(
+            input, length, range.lastAt, 0, FL_REDACT_TOKEN_VALUE
+        );
+        size_t actualEnd = startQuote && startEnd < length ? startEnd + 1 : startEnd;
+        if (actualEnd > tokenEnd) {
+            *coveredEnd = actualEnd;
+            return range.start;
+        }
+    }
+
     for (size_t i = range.start; i < range.lastAt; i++) {
         if (FLIsNameCharacter(input[i])) continue;
         size_t key = i + 1;
         if (key >= range.lastAt) continue;
         size_t valueStart, valueEnd;
         char quote;
-        if (!FLMatchSensitiveFieldAt(input, length, key, &valueStart, &valueEnd, &quote) ||
-            valueStart > range.lastAt) continue;
+        const FLSensitiveField *field = FLMatchSensitiveFieldAt(
+            input, length, key, &valueStart, &valueEnd, &quote
+        );
+        if (!field || valueStart > range.lastAt) continue;
+        if (!quote && field->valueKind == FL_REDACT_TOKEN_VALUE &&
+            range.lastAt < valueEnd) {
+            valueEnd = FLClampTokenEnd(input, length, range.lastAt + 1, valueEnd);
+        }
         if (i < minNext || i > maxNext) {
             chainStart = i > range.start && input[i - 1] == ')' ? i - 1 : i;
         }
@@ -402,6 +443,42 @@ static int FLCanSplitSingleQuotedURL(
     return seenCoveredAt;
 }
 
+static int FLClosesSingleQuotedURL(
+    const char *input,
+    size_t length,
+    size_t cursor,
+    int hasPendingLineField
+) {
+    if (cursor + 1 == length) return 1;
+    char next = input[cursor + 1];
+    if (!FLIsValueDelimiter(next)) return 0;
+    if (!hasPendingLineField) return 1;
+    if (next == ';') return 0;
+    if (next == ',' && cursor + 2 < length &&
+        isspace((unsigned char)input[cursor + 2])) {
+        return 0;
+    }
+    return 1;
+}
+
+static void FLScanURLTailSpan(
+    const char *input,
+    size_t start,
+    size_t end,
+    int *enteredURLTail,
+    int *inQueryOrFragment
+) {
+    for (size_t i = start; i < end; i++) {
+        char ch = input[i];
+        if (ch == '/' || ch == '?' || ch == '#') {
+            *enteredURLTail = 1;
+            if (ch == '?' || ch == '#') *inQueryOrFragment = 1;
+        } else if (*inQueryOrFragment && (ch == ';' || ch == ',')) {
+            *inQueryOrFragment = 0;
+        }
+    }
+}
+
 // An apostrophe in userinfo may also close a log field. Try the latter
 // interpretation through the adjacent assignments, including ordinary keys.
 // Quotes belonging to those keys and values cannot close the outer URL, and
@@ -413,8 +490,13 @@ static size_t FLSingleQuotedURLEnd(
     size_t lastAt = range.lastAt;
     size_t cursor = end + 1;
     size_t afterQuotedField = 0;
+    int enteredURLTail = 0;
+    int leftURL = 0;
+    int inBracketHost = 0;
     int inQueryOrFragment = 0;
     int brokeAtField = 0;
+    int hasPendingLineField = 0;
+    size_t pendingLineFieldStop = 0;
 
     while (cursor < length) {
         char ch = input[cursor];
@@ -427,8 +509,26 @@ static size_t FLSingleQuotedURLEnd(
             cursor += 2;
             continue;
         }
-        if (cursor > lastAt && (ch == '?' || ch == '#')) {
-            inQueryOrFragment = 1;
+        if (cursor > lastAt) {
+            int closedBracketHost = 0;
+            if (!enteredURLTail && !leftURL) {
+                if (cursor == lastAt + 1 && ch == '[') {
+                    inBracketHost = 1;
+                } else if (inBracketHost && ch == ']') {
+                    inBracketHost = 0;
+                    closedBracketHost = 1;
+                }
+            }
+            if (!leftURL && (ch == '/' || ch == '?' || ch == '#')) {
+                enteredURLTail = 1;
+                if (ch == '?' || ch == '#') inQueryOrFragment = 1;
+            } else if (!enteredURLTail && !leftURL && !inBracketHost &&
+                       !closedBracketHost &&
+                       (cursor == afterQuotedField || FLIsValueDelimiter(ch))) {
+                leftURL = 1;
+            } else if (inQueryOrFragment && (ch == ';' || ch == ',')) {
+                inQueryOrFragment = 0;
+            }
         }
 
         int atFieldBoundary = cursor == end + 1 || cursor == afterQuotedField ||
@@ -455,6 +555,17 @@ static size_t FLSingleQuotedURLEnd(
                     break;
                 }
                 if (valueEnd == length) return length;
+                if (!leftURL && actualEnd > lastAt) {
+                    size_t scanStart = cursor > lastAt ? cursor : lastAt + 1;
+                    FLScanURLTailSpan(
+                        input,
+                        scanStart,
+                        valueEnd,
+                        &enteredURLTail,
+                        &inQueryOrFragment
+                    );
+                }
+                inQueryOrFragment = 0;
                 afterQuotedField = actualEnd;
                 cursor = actualEnd;
                 continue;
@@ -463,6 +574,11 @@ static size_t FLSingleQuotedURLEnd(
                 cursor = fieldStop;
                 brokeAtField = 1;
                 break;
+            }
+            if (field->valueKind == FL_REDACT_LINE_VALUE &&
+                !hasPendingLineField) {
+                hasPendingLineField = 1;
+                pendingLineFieldStop = fieldStop;
             }
             cursor = valueStart;
             continue;
@@ -483,7 +599,9 @@ static size_t FLSingleQuotedURLEnd(
             size_t close = FLURLQuotedEnd(input, length, cursor + 1, ch);
             if (close < length && isspace((unsigned char)input[close])) {
                 if (!value && ch == '\'' && cursor > lastAt &&
-                    FLIsValueDelimiter(input[cursor + 1])) {
+                    FLClosesSingleQuotedURL(
+                        input, length, cursor, hasPendingLineField
+                    )) {
                     return cursor;
                 }
                 cursor = close;
@@ -496,34 +614,45 @@ static size_t FLSingleQuotedURLEnd(
             int paired = close < length &&
                 (close + 1 == length || FLIsValueDelimiter(input[close + 1]));
             if (value || ch == '"' || key || paired) {
-                cursor = close < length ? close + 1 : length;
+                size_t nextCursor = close < length ? close + 1 : length;
+                if (!leftURL && close > lastAt) {
+                    size_t scanStart = cursor > lastAt ? cursor + 1 : lastAt + 1;
+                    FLScanURLTailSpan(
+                        input,
+                        scanStart,
+                        close,
+                        &enteredURLTail,
+                        &inQueryOrFragment
+                    );
+                }
+                if (value && ch == '\'') inQueryOrFragment = 0;
+                if (close < length) afterQuotedField = nextCursor;
+                cursor = nextCursor;
                 continue;
             }
         }
-        if (cursor > lastAt && (cursor + 1 == length ||
-            FLIsValueDelimiter(input[cursor + 1]))) return cursor;
+        if (cursor > lastAt && ch == '\'') {
+            if (FLClosesSingleQuotedURL(
+                input, length, cursor, hasPendingLineField
+            )) {
+                return cursor;
+            }
+            if (hasPendingLineField && cursor + 1 < length &&
+                FLIsValueDelimiter(input[cursor + 1])) {
+                cursor = pendingLineFieldStop;
+                brokeAtField = 1;
+                break;
+            }
+        }
         cursor++;
+    }
+    if (hasPendingLineField && (brokeAtField || cursor < length)) {
+        cursor = pendingLineFieldStop;
+        brokeAtField = 1;
     }
     return FLCanSplitSingleQuotedURL(
         input, length, range, end, cursor, brokeAtField
     ) ? end : cursor;
-}
-
-static size_t FLClampTokenEnd(
-    const char *input, size_t length, size_t start, size_t tokenEnd
-) {
-    for (size_t cursor = start; cursor < tokenEnd; cursor++) {
-        if (cursor > 0 && FLIsNameCharacter(input[cursor - 1])) continue;
-        size_t valueStart, valueEnd;
-        char valueQuote;
-        if (!FLMatchSensitiveFieldAt(
-            input, length, cursor, &valueStart, &valueEnd, &valueQuote
-        )) continue;
-        size_t actualEnd = valueQuote && valueEnd < length ? valueEnd + 1 : valueEnd;
-        if (actualEnd > tokenEnd) return cursor;
-        cursor = actualEnd > cursor ? actualEnd - 1 : cursor;
-    }
-    return tokenEnd;
 }
 
 // Field syntax establishes a minimum extent. URL parsing may extend it but
@@ -544,7 +673,7 @@ static size_t FLExtendFieldForURL(
     FLUserinfoRange range;
     size_t urlStart = input[start] == '/' ? index : start;
     if (!FLMatchCredentialURL(input, length, urlStart, &range.start, &range.lastAt)) {
-        return end;
+        return quote ? end : FLClampTokenEnd(input, length, start + 1, end);
     }
 
     if (quote) {
@@ -556,14 +685,13 @@ static size_t FLExtendFieldForURL(
     size_t coveredEnd;
     size_t boundary = FLAdjacentFieldBoundary(input, length, range, &coveredEnd);
     size_t clampStart = boundary < range.lastAt ? coveredEnd : range.lastAt + 1;
-    if (clampStart < end) clampStart = end;
     tokenEnd = FLClampTokenEnd(input, length, clampStart, tokenEnd);
     if (boundary >= end && boundary < range.lastAt &&
         FLIsValueDelimiter(input[boundary]) && coveredEnd >= tokenEnd) {
         return boundary;
     }
     if (coveredEnd > tokenEnd) tokenEnd = coveredEnd;
-    return tokenEnd > end ? tokenEnd : end;
+    return tokenEnd;
 }
 
 static const char *FLFindBytes(
@@ -690,6 +818,9 @@ size_t FLLogCRedactMessage(
             replacementEnd = FLAdjacentFieldBoundary(
                 message, inputLength, userinfo, &coveredEnd
             );
+            if (replacementEnd == replacementStart) {
+                replacementEnd = coveredEnd;
+            }
         }
 
         FLAppend(&writer, message + copyStart, replacementStart - copyStart);

@@ -557,5 +557,70 @@
       "CANARY-I",
       "CANARY-J"
     ]
+  },
+  {
+    "id": "quoted-url-field-query-and-fragment-auth-headers",
+    "input": "proxy_url='https://h';pwd=a@b;url=/p?x=1;Authorization:Bearer CANARY-A\nproxy_url='https://h';pwd=a@b;url=/p#frag,Proxy-Authorization=Bearer CANARY-B\nproxy_url='https://h';pwd=a@b;url=/p?a=b&c=d&X-API-Key:Bearer CANARY-C\nproxy_url='https://h';pwd=a@b;url=/p?x=1#frag;Authorization=Bearer CANARY-D",
+    "expected": "proxy_url='<redacted>;Authorization:<redacted>\nproxy_url='<redacted>,Proxy-Authorization=<redacted>\nproxy_url='<redacted>&X-API-Key:<redacted>\nproxy_url='<redacted>;Authorization=<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "a@b"
+    ]
+  },
+  {
+    "id": "quoted-url-field-query-and-fragment-cookie-headers",
+    "input": "proxy_url='https://h';pwd=a@b;url=/p?x=1;Cookie:a=b'; sid=CANARY-A\nproxy_url='https://h';pwd=a@b;url=/p#frag,Cookie=abc'; sid=CANARY-B\nproxy_url='https://h';pwd=a@b;url=/p?a=b&c=d&Set-Cookie:abc'; sid=CANARY-C\nproxy_url='https://h';pwd=a@b;url=/p?x=1#frag&Set-Cookie=abc'; sid=CANARY-D",
+    "expected": "proxy_url='<redacted>;Cookie:<redacted>\nproxy_url='<redacted>,Cookie=<redacted>\nproxy_url='<redacted>&Set-Cookie:<redacted>\nproxy_url='<redacted>&Set-Cookie=<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "a@b"
+    ]
+  },
+  {
+    "id": "quoted-url-field-query-quoted-keys",
+    "input": "proxy_url='https://h';pwd=a@b;url=/p?x=1;'Authorization':Bearer CANARY-A\nproxy_url='https://h';pwd=a@b;url=/p#frag,\"Cookie\"=abc'; sid=CANARY-B\n'proxy_url'='https://h';'pwd'='a@b';url=/p?a=b&c=d&\"Set-Cookie\":abc'; sid=CANARY-C\n\"proxy_url\"='https://h';pwd=a@b;url=/p?x=1#frag&'X-API-Key'=Bearer CANARY-D",
+    "expected": "proxy_url='<redacted>;'Authorization':<redacted>\nproxy_url='<redacted>,\"Cookie\"=<redacted>\n'proxy_url'='<redacted>&\"Set-Cookie\":<redacted>\n\"proxy_url\"='<redacted>&'X-API-Key'=<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "a@b"
+    ]
+  },
+  {
+    "id": "quoted-url-direct-query-and-fragment-line-headers",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY-A?x=1;Authorization:Bearer CANARY-B\nproxy_url='https://u:p';pwd=x@h/p;CANARY-C#frag,Cookie:abc'; sid=CANARY-D\nproxy_url='https://u:p';pwd=x@h/p;CANARY-E?x=1&Authorization=Bearer CANARY-F\nproxy_url='https://u:p';pwd=x@h/p;CANARY-G?x=1&Cookie=abc'; sid=CANARY-H",
+    "expected": "proxy_url='<redacted>;Authorization:<redacted>\nproxy_url='<redacted>,Cookie:<redacted>\nproxy_url='<redacted>&Authorization=<redacted>\nproxy_url='<redacted>&Cookie=<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "CANARY-E",
+      "CANARY-F",
+      "CANARY-G",
+      "CANARY-H"
+    ]
+  },
+  {
+    "id": "unquoted-proxy-and-plain-url-query-fragment-headers",
+    "input": "proxy_url=https://h;pwd=a@b;url=/p?x=1;Authorization:Bearer CANARY-A\nproxy_url=https://h;pwd=a@b;url=/p#frag&Cookie=abc'; sid=CANARY-B\nproxy_url=https://u:p@h/p?Authorization:Bearer CANARY-C\nhttps://h;pwd=a@b;url=/p?x=1#frag&Set-Cookie=abc'; sid=CANARY-D\nhttps://u:p@h/p#frag;Proxy-Authorization:Bearer CANARY-E",
+    "expected": "proxy_url=<redacted>;pwd=<redacted>;url=/p?x=1;Authorization:<redacted>\nproxy_url=<redacted>;pwd=<redacted>;url=/p#frag&Cookie=<redacted>\nproxy_url=<redacted>Authorization:<redacted>\nhttps://<redacted>;pwd=<redacted>;url=/p?x=1#frag&Set-Cookie=<redacted>\nhttps://<redacted>@h/p#frag;Proxy-Authorization:<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "CANARY-E",
+      "a@b",
+      "u:p"
+    ]
   }
 ]
