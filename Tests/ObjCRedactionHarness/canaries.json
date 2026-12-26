@@ -1,5 +1,91 @@
 [
   {
+    "id": "url-adjacent-non-name-separators",
+    "input": "https://public.example:secret=LEFT@CANARY-A https://public.example!pwd='LEFT@CANARY-B' https://public.example|token=LEFT@CANARY-C,ok=1",
+    "expected": "https://<redacted>:secret=<redacted> https://<redacted>!pwd='<redacted>' https://<redacted>|token=<redacted>,ok=1",
+    "canaries": ["LEFT", "CANARY-A", "CANARY-B", "CANARY-C"]
+  },
+  {
+    "id": "url-key-before-userinfo-tail",
+    "input": "https://CANARY-USER;secret='CANARY-A';CANARY-B@host.example/path,ready=true",
+    "expected": "https://<redacted>@host.example/path,ready=true",
+    "canaries": ["CANARY-USER", "CANARY-A", "CANARY-B"]
+  },
+  {
+    "id": "url-adjacent-sensitive-values",
+    "input": "proxy_url=https://public.example;secret=CANARY-A@CANARY-B,ok=true",
+    "expected": "proxy_url=<redacted>;secret=<redacted>,ok=true",
+    "canaries": ["CANARY-A", "CANARY-B"]
+  },
+  {
+    "id": "url-adjacent-quoted-secret",
+    "input": "url=(https://public.example),secret='LEFT@CANARY-RIGHT',ready=true",
+    "expected": "url=(https://<redacted>),secret='<redacted>',ready=true",
+    "canaries": [
+      "LEFT",
+      "CANARY-RIGHT"
+    ]
+  },
+  {
+    "id": "url-adjacent-token",
+    "input": "https://public.example;ToKeN=CANARY-X@CANARY-Y@CANARY-Z;ok=1",
+    "expected": "https://<redacted>;ToKeN=<redacted>;ok=1",
+    "canaries": [
+      "CANARY-X",
+      "CANARY-Y",
+      "CANARY-Z"
+    ]
+  },
+  {
+    "id": "url-adjacent-key-quotes",
+    "input": "https://public.example,'api_key':'CANARY-A@CANARY-B;still,hidden',ready=true",
+    "expected": "https://<redacted>,'api_key':'<redacted>',ready=true",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "still,hidden"
+    ]
+  },
+  {
+    "id": "url-ambiguous-subdelims",
+    "input": "https://CANARY-PREFIX!$&()*+,;secret=CANARY-FIRST@CANARY-LAST,ok=1",
+    "expected": "https://<redacted>;secret=<redacted>,ok=1",
+    "canaries": [
+      "CANARY-PREFIX",
+      "CANARY-FIRST",
+      "CANARY-LAST"
+    ]
+  },
+  {
+    "id": "url-many-ats",
+    "input": "https://CANARY-A@CANARY-B@host.example/p@ok;ready=true",
+    "expected": "https://<redacted>@host.example/p@ok;ready=true",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B"
+    ]
+  },
+  {
+    "id": "url-adjacent-unambiguous",
+    "input": "https://public.example,secret=\"CANARY-L@CANARY-R\",ready=true;https://public.example;tokenCount=2",
+    "expected": "https://public.example,secret=\"<redacted>\",ready=true;https://public.example;tokenCount=2",
+    "canaries": [
+      "CANARY-L",
+      "CANARY-R"
+    ]
+  },
+  {
+    "id": "url-adjacent-multiple-fields",
+    "input": "https://public.example,secret='CANARY-FIRST@CANARY-TAIL';pwd=CANARY-NEXT@CANARY-END,ok=1",
+    "expected": "https://<redacted>,secret='<redacted>';pwd=<redacted>,ok=1",
+    "canaries": [
+      "CANARY-FIRST",
+      "CANARY-TAIL",
+      "CANARY-NEXT",
+      "CANARY-END"
+    ]
+  },
+  {
     "id": "url-userinfo-semicolon",
     "input": "(https://CANARY-USER:CANARY-LEFT;CANARY-RIGHT@proxy.example:8443/p);ready=true",
     "expected": "(https://<redacted>@proxy.example:8443/p);ready=true",
