@@ -1,0 +1,17 @@
+ForgeKit
+Copyright (c) CoderQuinn (MagicianQuinn)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file in the repository root for the full license text.
+
+================================================================================
+Consolidated First-Party Components (Apache-2.0)
+================================================================================
+
+1. ForgeBase and ForgeBaseC
+   - Upstream repository: https://github.com/CoderQuinn/ForgeBase
+   - Imported commit: 9c4a6cf944740039d5c465494a64fc07bd02c251
+   - Historical tags: v0.3.0, v0.2.1, v0.2.0, 0.1.0, 0.0.1
+   - Tracking issues: CoderQuinn/ForgeBase#13, CoderQuinn/ForgeBase#17
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0

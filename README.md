@@ -4,7 +4,14 @@ Foundation for reusable networking components in Swift.
 
 ## Status
 
-Initial Swift 6 concurrency and CI/CD baseline: standalone SwiftPM scaffold, Swift 6 concurrency verification tests, and GitHub Actions CI/CD. No public networking APIs exist yet.
+Swift 6 strict-concurrency monorepo consolidating reusable networking modules with Apple (macOS 13+ / iOS 15+) and Linux CI/CD.
+
+### Modules & Products
+
+- **`ForgeKit`** (aggregate library product): Exposes `ForgeKit` alongside all platform-available Swift modules for direct `import`.
+- **`ForgeBase` / `ForgeBaseC`** (Apple + Linux): IPv4/CIDR utilities, packet buffers/views, and UDP/IPv4 packet construction. Uses `Network.IPv4Address` on Apple and a tested compatible `IPv4Address` type on Linux.
+
+See [`docs/MIGRATION.md`](docs/MIGRATION.md) for upstream provenance, rollback instructions, and platform scope, and [`NOTICE`](NOTICE) for attribution and third-party license terms.
 
 ## Requirements
 
