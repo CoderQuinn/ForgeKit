@@ -1,0 +1,155 @@
+ForgeKit
+Copyright (c) CoderQuinn (MagicianQuinn)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file in the repository root for the full license text.
+
+================================================================================
+Consolidated First-Party Components (Apache-2.0)
+================================================================================
+
+1. ForgeBase and ForgeBaseC
+   - Upstream repository: https://github.com/CoderQuinn/ForgeBase
+   - Imported commit: 9c4a6cf944740039d5c465494a64fc07bd02c251
+   - Historical tags: v0.3.0, v0.2.1, v0.2.0, 0.1.0, 0.0.1
+   - Tracking issues: CoderQuinn/ForgeBase#13, CoderQuinn/ForgeBase#17
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0
+
+2. ForgeLogKit, ForgeLogKitC, ForgeLogKitOC, and ForgeLogKitCTestSupport
+   - Upstream repository: https://github.com/CoderQuinn/ForgeLogKit
+   - Imported commit: d06cb6c6eaae9b1101e63056de1831eaae74348a
+   - Historical tags: 0.2.0, 0.1.0
+   - Tracking issue: CoderQuinn/ForgeLogKit#18
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0
+
+3. TunForge, TunForgeCore, and Lwip integration layer
+   - Upstream repository: https://github.com/CoderQuinn/TunForge
+   - Imported commit: f6c3fdc5aba3f4ffbfc7ed8d311c2376b9ff7994
+   - Historical tags: v0.5.1, v0.5.0, v0.4.0, v0.3.1, v0.3.0, 0.0.4, 0.0.3, 0.0.1
+   - Tracking issue: CoderQuinn/TunForge#88
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0 (TunForge wrapper/runtime/adapter code);
+     vendored lwIP sources under Sources/Lwip/src retain their original licenses below.
+
+4. EchoForge
+   - Upstream repository: https://github.com/CoderQuinn/EchoForge
+   - Imported commit: ba418ae2c9aff5971f6ad399415af57f45e3b9c3
+   - Historical tags: v0.4.0, v0.3.0, 0.2.0, 0.1.0
+   - Tracking issue: CoderQuinn/EchoForge#50
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0
+
+5. ForgeRuleCore and GeoMMDBBridge
+   - Upstream repository: https://github.com/CoderQuinn/ForgeRuleCore
+   - Imported commit: d4222f61b9d2cc0121c6a33eabe1dfef4637d4f5
+   - Historical tags: (none)
+   - Tracking issue: CoderQuinn/ForgeRuleCore#16
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0; vendored libmaxminddb and MaxMind-DB
+     test fixtures retain their upstream licenses below.
+
+================================================================================
+Third-Party Components & License Notices
+================================================================================
+
+A. lwIP (vendored in Sources/Lwip/src)
+   Core lwIP license: BSD-3-Clause
+   Copyright (c) 2001-2004 Swedish Institute of Computer Science and lwIP contributors.
+   All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without modification,
+   are permitted provided that the following conditions are met:
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. The name of the author may not be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+   All per-file copyright notices and license headers in Sources/Lwip/src are
+   retained verbatim, including additional notices from:
+   - Axon Digital Design B.V. / Leon Woestenberg
+   - Adam Dunkels (uIP resolv.c)
+   - Simon Goldschmidt, Dirk Ziegelmeier, Frédéric Bernon, Dominik Spies,
+     Inico Technologies Ltd., Garmin International, Inc., Verisure Innovation AB,
+     The MINIX 3 Project, and other lwIP contributors
+   - PolarSSL (Copyright (C) 2009 Paul Bakker) / XySSL (Copyright (C) 2006-2008
+     Christophe Devine) — BSD-3-Clause (Sources/Lwip/src/netif/ppp/polarssl/*)
+   - Marc Boucher, Services Informatiques (MBSI) inc. (2003, 2006) and Global
+     Election Systems Inc. (1997-1998) — permissive PPP port notices
+   - The Australian National University (1994), Paul Mackerras (1993-2008),
+     Carnegie Mellon University (1984-2000), and INRIA / GIE DYADE / IMAG (1995-1999)
+   - Tommi Komulainen (1999) (Sources/Lwip/src/netif/ppp/ipv6cp.c, ipv6cp.h):
+     "This product includes software developed by Tommi Komulainen
+      <Tommi.Komulainen@iki.fi>".
+
+   IMPORTANT — Advertising / Acknowledgment Clauses in Vendored lwIP PPP Files:
+
+   1) NetBSD 4-Clause BSD Notice (Sources/Lwip/src/netif/ppp/pppoe.c and
+      Sources/Lwip/src/include/netif/ppp/pppoe.h):
+      Based on NetBSD: if_pppoe.c,v 1.64 2006/01/31 23:50:15 martin Exp
+      Copyright (c) 2002 The NetBSD Foundation, Inc. All rights reserved.
+      This code is derived from software contributed to The NetBSD Foundation
+      by Martin Husemann <martin@NetBSD.org>.
+
+      Redistribution and use in source and binary forms, with or without
+      modification, are permitted provided that the following conditions
+      are met:
+      1. Redistributions of source code must retain the above copyright
+         notice, this list of conditions and the following disclaimer.
+      2. Redistributions in binary form must reproduce the above copyright
+         notice, this list of conditions and the following disclaimer in the
+         documentation and/or other materials provided with the distribution.
+      3. All advertising materials mentioning features or use of this software
+         must display the following acknowledgement:
+             This product includes software developed by the NetBSD
+             Foundation, Inc. and its contributors.
+      4. Neither the name of The NetBSD Foundation nor the names of its
+         contributors may be used to endorse or promote products derived
+         from this software without specific prior written permission.
+
+      THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+      ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+      TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+      PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+      BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+      CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+      SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+      INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+      CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+      ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+      POSSIBILITY OF SUCH DAMAGE.
+
+   2) UC Berkeley Notice (Sources/Lwip/src/netif/ppp/vj.c and
+      Sources/Lwip/src/include/netif/ppp/vj.h):
+      Copyright (c) 1989 Regents of the University of California.
+      All rights reserved.
+      Redistribution and use in source and binary forms are permitted provided
+      that the above copyright notice and this paragraph are duplicated in all
+      such forms and that any documentation, advertising materials, and other
+      materials related to such distribution and use acknowledge that the
+      software was developed by the University of California, Berkeley.
+
+B. SwiftNIO (external public SwiftPM dependency used by EchoForge)
+   - Repository: https://github.com/apple/swift-nio.git
+   - License: Apache License, Version 2.0 (with Runtime Library Exception)
+
+C. libmaxminddb (vendored in Sources/ForgeRuleCore/GeoMMDB/libmaxminddb)
+   - Upstream project: MaxMind libmaxminddb
+   - License: Apache License, Version 2.0
+     (full license file retained at Sources/ForgeRuleCore/GeoMMDB/libmaxminddb/LICENSE)
+   - Compatibility helpers in Sources/ForgeRuleCore/GeoMMDB/libmaxminddb/src/maxminddb-compat-util.h
+     retain BSD-3-Clause notices from:
+     - Copyright (c) 2005 Pascal Gloor <pascal.gloor@spale.com> (mmdb_memmem)
+     - Copyright (c) 2009 David Schultz <das@FreeBSD.org> (mmdb_strnlen)
+     - Copyright (c) 1988, 1993 The Regents of the University of California (mmdb_strdup, mmdb_strndup)
+
+D. MaxMind-DB Test Fixtures (Tests/ForgeRuleCoreTests/Fixtures)
+   - Upstream project: https://github.com/maxmind/MaxMind-DB
+   - Pinned upstream commit: d892347778e5f2c080dc86a046d46e68e982e81c
+   - Files: GeoIP2-Country-Test.mmdb, MaxMind-DB-string-value-entries.mmdb
+   - License: MIT License
+     (full license text retained at Tests/ForgeRuleCoreTests/Fixtures/LICENSE-MaxMind-DB.txt)
