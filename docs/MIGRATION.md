@@ -65,20 +65,24 @@ See [`NOTICE`](../NOTICE) for complete attribution and third-party license terms
 
 ### Rollback
 
-Consumers can revert to any standalone repository pinned at its exact imported commit or prior release tag:
+For a consumer that still uses the imported APIs, pin the standalone source revisions below. For `FBUDPIPPacketBuilder.buildUDPIPv4` with `payloadBuffer:` and `FBPacketBuffer.withUnsafeReadableBytes`, use ForgeBase `9c4a6cf944740039d5c465494a64fc07bd02c251`. Both APIs are absent from ForgeBase `v0.3.0`. The historical tags in the provenance table are only for restoring consumers that worked with those releases.
+
+1. Restore the consumer's pre-migration `Package.swift` (or Xcode package references), product links, and matching `Package.resolved` together from the same known-good revision. Restore the original lockfile at its original location, including for an Xcode workspace. Remove ForgeKit product references so the same modules cannot be linked twice.
+2. Check the restored pins against the APIs the consumer still calls. For an exact historical rollback, restore the corresponding consumer code as well. For a consumer keeping newer APIs, use the applicable source pins below. If the old lockfile pins an incompatible tag, deliberately resolve the changed revisions, review the lockfile diff and keep the updated lockfile with the manifest. A missing or regenerated lockfile cannot establish an exact historical rollback.
+3. Verify the resolved revisions and run the consumer's Debug and Release checks on each supported platform. The standalone snapshots predate ForgeKit's portability changes. Verify platform support and transitive version constraints before deploying.
 
 ```swift
-// ForgeBase rollback
-.package(url: "https://github.com/CoderQuinn/ForgeBase.git", revision: "9c4a6cf944740039d5c465494a64fc07bd02c251") // or tag v0.3.0
+// ForgeBase with payloadBuffer: and withUnsafeReadableBytes
+.package(url: "https://github.com/CoderQuinn/ForgeBase.git", revision: "9c4a6cf944740039d5c465494a64fc07bd02c251")
 
 // ForgeLogKit rollback
-.package(url: "https://github.com/CoderQuinn/ForgeLogKit.git", revision: "d06cb6c6eaae9b1101e63056de1831eaae74348a") // or tag 0.2.0
+.package(url: "https://github.com/CoderQuinn/ForgeLogKit.git", revision: "d06cb6c6eaae9b1101e63056de1831eaae74348a")
 
 // TunForge rollback
-.package(url: "https://github.com/CoderQuinn/TunForge.git", revision: "f6c3fdc5aba3f4ffbfc7ed8d311c2376b9ff7994") // or tag v0.5.1
+.package(url: "https://github.com/CoderQuinn/TunForge.git", revision: "f6c3fdc5aba3f4ffbfc7ed8d311c2376b9ff7994")
 
 // EchoForge rollback
-.package(url: "https://github.com/CoderQuinn/EchoForge.git", revision: "ba418ae2c9aff5971f6ad399415af57f45e3b9c3") // or tag v0.4.0
+.package(url: "https://github.com/CoderQuinn/EchoForge.git", revision: "ba418ae2c9aff5971f6ad399415af57f45e3b9c3")
 
 // ForgeRuleCore rollback (no prior release tag)
 .package(url: "https://github.com/CoderQuinn/ForgeRuleCore.git", revision: "d4222f61b9d2cc0121c6a33eabe1dfef4637d4f5")
@@ -87,6 +91,8 @@ Consumers can revert to any standalone repository pinned at its exact imported c
 ## External Consumer Verification
 
 From the repository root, run the local checks with Python 3.9+, SwiftPM and Clang. The tests cover dependency substitution, duplicate targets, missing native inputs and a duplicate-symbol link failure.
+
+[`Scripts/native-files.txt`](../Scripts/native-files.txt) lists the production native sources, headers and module maps under `Sources/`, one case-sensitive path per line. Both hosts check the full inventory, including Apple files on Linux and vendored lwIP files intentionally excluded from compilation. Each host also checks the native target selections present in its SwiftPM manifest. For a deliberate native import change, review additions and removals against the upstream revision, update the sorted list and review any changes to the three lwIP exclusions in the verifier.
 
 ```bash
 swift package resolve
@@ -102,7 +108,11 @@ python3 -B Scripts/verify-external-consumer.py --revision "$FORGEKIT_SHA"
 
 The verifier starts with empty caches and ignores global Git URL rewrites. It checks the consumer’s generated `Package.resolved`, checkout origins and revisions, and the fetched ForgeKit manifest and native files. The only direct dependency of ForgeKit is `apple/swift-nio`. Its allowed transitive packages are `swift-atomics`, `swift-collections` and `swift-system`, all from Apple on GitHub.
 
-`AggregateProbe` uses only the `ForgeKit` product. `CompatCProbe` uses the compatibility products, including C and, on macOS, Objective-C and TunForge. Both run in Debug and Release with `-Xswiftc -warnings-as-errors`. macOS checks two start/stop cycles each for the runtime and stack. Linux checks private log output from both Swift and C. Progress goes to stderr and the JSON report goes to stdout.
+`AggregateProbe` uses only the `ForgeKit` product. `CompatCProbe` uses the compatibility products, including C and, on macOS, Objective-C and TunForge. It also imports `NIOCore` and `NIOPosix` directly from the same `https://github.com/apple/swift-nio.git` dependency as ForgeKit, with the same version range (from `2.0.0`). The lockfile must contain one shared SwiftNIO pin. The report records its version and revision.
+
+On both platforms, `CompatCProbe` binds a silent UDP peer to an ephemeral port on `127.0.0.1` and starts the public `DNSUpstreamUDPRelay`. It verifies delivery of two distinct queries. The first must fail with `.timeout`. After the peer receives the second query, the probe stops the relay while that query is pending and requires `.stopped`. Each wait has a five-second limit, including event loop shutdown. The DNS check sends no queries outside loopback.
+
+Both probes run in Debug and Release with `-Xswiftc -warnings-as-errors`. macOS checks two start/stop cycles each for the runtime and stack. Linux checks private log records from both Swift and C alongside other stderr output. Progress goes to stderr and the JSON report goes to stdout.
 
 ## Acceptance Verification Record
 

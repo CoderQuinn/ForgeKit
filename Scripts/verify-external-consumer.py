@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from verify_public_boundary import FORGEKIT, check_manifest, check_pins
+from verify_public_boundary import FORGEKIT, PUBLIC, check_manifest, check_pins
 
 DEFAULT_URL = FORGEKIT["forgekit"]
 
@@ -147,6 +147,8 @@ import ForgeLogKit
 import ForgeLogKitC
 import ForgeRuleCore
 import Foundation
+import NIOCore
+import NIOPosix
 #if os(macOS)
 import Dispatch
 import ForgeLogKitOC
@@ -217,6 +219,114 @@ func verifyTunForge() {
 verifyTunForge()
 #endif
 
+private enum DNSProbeFailure: Error {
+    case deadline(String), invalidPort, wrongDatagram, unexpectedReply, completedBeforeStop
+}
+
+// Only the probe's calling thread waits. The condition protects every access
+// to the results delivered by the NIO event loop, including late completions.
+private final class DNSInbox<Value: Sendable>: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var results: [Result<Value, Error>] = []
+
+    init(_ future: EventLoopFuture<Value>? = nil) {
+        future?.whenComplete { self.put($0) }
+    }
+
+    func put(_ result: Result<Value, Error>) {
+        condition.lock()
+        results.append(result)
+        condition.signal()
+        condition.unlock()
+    }
+
+    var isEmpty: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return results.isEmpty
+    }
+
+    func next(_ operation: String) throws -> Value {
+        let deadline = Date().addingTimeInterval(5)
+        condition.lock()
+        defer { condition.unlock() }
+        while results.isEmpty {
+            guard condition.wait(until: deadline) else { throw DNSProbeFailure.deadline(operation) }
+        }
+        return try results.removeFirst().get()
+    }
+}
+
+private final class SilentDNSPeer: ChannelInboundHandler, Sendable {
+    typealias InboundIn = AddressedEnvelope<ByteBuffer>
+    let packets = DNSInbox<Data>()
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        packets.put(.success(Data(unwrapInboundIn(data).data.readableBytesView)))
+    }
+
+    func expect(_ query: Data) throws {
+        // The relay rewrites the transaction ID before forwarding.
+        let packet = try packets.next("loopback UDP receive")
+        guard packet.dropFirst(2) == query.dropFirst(2) else { throw DNSProbeFailure.wrongDatagram }
+    }
+}
+
+private func probeDNSRelay(on loop: any EventLoop) throws {
+    let peer = SilentDNSPeer()
+    let bind = DatagramBootstrap(group: loop)
+        .channelInitializer { $0.pipeline.addHandler(peer) }
+        .bind(to: try SocketAddress(ipAddress: "127.0.0.1", port: 0))
+    let channel = try DNSInbox(bind).next("bind")
+    defer { channel.close(promise: nil) }
+    guard let number = channel.localAddress?.port, let port = UInt16(exactly: number), port > 0 else {
+        throw DNSProbeFailure.invalidPort
+    }
+    let relay = DNSUpstreamUDPRelay(eventLoop: loop, upstream: Upstream(host: "127.0.0.1", port: port))
+    do {
+        try DNSInbox(loop.flatSubmit { relay.start() }).next("start")
+        let first = DNSMessageBuilder.buildAQuery(domain: "timeout.test")
+        let silent = DNSInbox(loop.flatSubmit { relay.query(first, timeout: .milliseconds(250)) })
+        try peer.expect(first)
+        do {
+            _ = try silent.next("query timeout")
+            throw DNSProbeFailure.unexpectedReply
+        } catch DNSUpstreamError.timeout {}
+
+        let second = DNSMessageBuilder.buildAQuery(domain: "stop.test")
+        let pending = DNSInbox(loop.flatSubmit { relay.query(second, timeout: .seconds(30)) })
+        try peer.expect(second)
+        try DNSInbox(loop.submit {
+            guard pending.isEmpty else { throw DNSProbeFailure.completedBeforeStop }
+            relay.stop()
+        }).next("stop")
+        do {
+            _ = try pending.next("pending query after stop")
+            throw DNSProbeFailure.unexpectedReply
+        } catch DNSUpstreamError.stopped {}
+    } catch {
+        loop.execute { relay.stop() }
+        throw error
+    }
+}
+
+private func verifyDNSRelay() throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let outcome = Result { try probeDNSRelay(on: group.next()) }
+    let shutdown = DNSInbox<Void>()
+    group.shutdownGracefully { error in
+        if let error {
+            shutdown.put(.failure(error))
+        } else {
+            shutdown.put(.success(()))
+        }
+    }
+    try shutdown.next("shutdown")
+    try outcome.get()
+}
+
+try verifyDNSRelay()
+print("DNS relay timeout and stop passed")
 print("compat c/objc consumer passed")
 '''
 
@@ -254,6 +364,8 @@ def make_consumer_manifest(revision: str, is_apple: bool) -> str:
         '.product(name: "ForgeLogKitC", package: "ForgeKit")',
         '.product(name: "EchoForge", package: "ForgeKit")',
         '.product(name: "ForgeRuleCore", package: "ForgeKit")',
+        '.product(name: "NIOCore", package: "swift-nio")',
+        '.product(name: "NIOPosix", package: "swift-nio")',
     ]
     if is_apple:
         compat_deps.extend([
@@ -273,6 +385,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "{DEFAULT_URL}", revision: "{revision}"),
+        .package(url: "{PUBLIC['swift-nio']}", from: "2.0.0"),
     ],
     targets: [
         .executableTarget(
@@ -330,6 +443,9 @@ def audit_resolved_and_checkout(
     check(resolved_path.is_file() and not resolved_path.is_symlink(), "Missing or linked consumer lockfile")
     pins = json.loads(resolved_path.read_text())["pins"]
     check_pins(pins, consumer=True)
+    nio_version = next(p for p in pins if p["identity"] == "swift-nio")["state"]["version"]
+    check(isinstance(nio_version, str) and re.fullmatch(r"2\.\d+\.\d+", nio_version) is not None,
+          "Expected one shared swift-nio 2.x version")
     fk_pin = next(p for p in pins if p["identity"] == "forgekit")
     check(fk_pin["state"]["revision"] == revision, "ForgeKit pin differs from requested commit")
     checkouts = {p["identity"]: verify_checkout(root / ".build", p, env) for p in pins}
@@ -352,6 +468,7 @@ def audit_resolved_and_checkout(
 
     return {
         "checkout_revision": fk_pin["state"]["revision"],
+        "swift_nio_version": nio_version,
         "clean_checkout": True,
         "pins": [{"identity": p["identity"], "location": p["location"], "revision": p["state"].get("revision")} for p in pins],
         "products": product_names,
@@ -409,7 +526,7 @@ def main() -> int:
         check(mmdb_fixture.is_file(), f"Missing MMDB fixture in checkout: {mmdb_fixture}")
         check(geosite_fixture.is_file(), f"Missing geosite fixture in checkout: {geosite_fixture}")
 
-        compat_output = "compat c/objc consumer passed"
+        compat_output = "DNS relay timeout and stop passed\ncompat c/objc consumer passed"
         if is_apple:
             # Require both synchronous callbacks to have run, even in Release.
             compat_output = "TunForge runtime cycles passed\nTunForge stack cycles passed\n" + compat_output
