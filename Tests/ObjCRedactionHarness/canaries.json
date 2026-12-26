@@ -1,5 +1,76 @@
 [
   {
+    "id": "url-userinfo-semicolon",
+    "input": "(https://CANARY-USER:CANARY-LEFT;CANARY-RIGHT@proxy.example:8443/p);ready=true",
+    "expected": "(https://<redacted>@proxy.example:8443/p);ready=true",
+    "canaries": [
+      "CANARY-USER",
+      "CANARY-LEFT",
+      "CANARY-RIGHT"
+    ]
+  },
+  {
+    "id": "url-userinfo-comma",
+    "input": "endpoint=socks5://CANARY-FIRST,CANARY-LAST@[2001:db8::1]:1080,token=CANARY-TOKEN&ok=1",
+    "expected": "endpoint=socks5://<redacted>@[2001:db8::1]:1080,token=<redacted>&ok=1",
+    "canaries": [
+      "CANARY-FIRST",
+      "CANARY-LAST",
+      "CANARY-TOKEN"
+    ]
+  },
+  {
+    "id": "url-userinfo-rfc3986",
+    "input": "[ssh+v1.2-x://CANARY-Az09-._~%40%2f:!$&'()*+,;=:CANARY-END@host.example/path@ok?foo=1#part]",
+    "expected": "[ssh+v1.2-x://<redacted>@host.example/path@ok?foo=1#part]",
+    "canaries": [
+      "CANARY-Az09",
+      "CANARY-END"
+    ]
+  },
+  {
+    "id": "url-userinfo-adjacent",
+    "input": "https://public.example,https://CANARY-A)B@one.example;socks5://CANARY-C;D@two.example,ready=true",
+    "expected": "https://public.example,https://<redacted>@one.example;socks5://<redacted>@two.example,ready=true",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-C"
+    ]
+  },
+  {
+    "id": "url-userinfo-field",
+    "input": "proxy_url=https://CANARY-USER:part&CANARY-TAIL;more,rest@proxy.example/p;ready=true",
+    "expected": "proxy_url=<redacted>;ready=true",
+    "canaries": [
+      "CANARY-USER",
+      "CANARY-TAIL"
+    ]
+  },
+  {
+    "id": "url-userinfo-quoted-field",
+    "input": "proxy_url='https://CANARY-USER:p'CANARY-TAIL@proxy.example/p',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "CANARY-USER",
+      "CANARY-TAIL"
+    ]
+  },
+  {
+    "id": "url-userinfo-sensitive-scheme",
+    "input": "token://CANARY-START;CANARY-END@host.example,ready=true",
+    "expected": "token:<redacted>,ready=true",
+    "canaries": [
+      "CANARY-START",
+      "CANARY-END"
+    ]
+  },
+  {
+    "id": "url-public-boundaries",
+    "input": "{\"url\":\"https://public.example\",\"contact\":\"ops@example.org\"} https://one/p@ok https://two?q=a@b https://three#x@y",
+    "expected": "{\"url\":\"https://public.example\",\"contact\":\"ops@example.org\"} https://one/p@ok https://two?q=a@b https://three#x@y",
+    "canaries": []
+  },
+  {
     "id": "multiline-json-pem",
     "input": "前文 {\"private_key\"\r\n:\n\"-----BEGIN PRIVATE KEY-----\nCANARY-JSON-KEY\n-----END PRIVATE KEY-----\",\"ready\":true} 後文",
     "expected": "前文 {\"private_key\"\r\n:\n\"<redacted>\",\"ready\":true} 後文",

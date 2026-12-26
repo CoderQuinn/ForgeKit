@@ -112,6 +112,14 @@ static void FLAppend(
     writer->count += length;
 }
 
+static int FLMatchCredentialURL(
+    const char *input,
+    size_t inputLength,
+    size_t index,
+    size_t *replacementStart,
+    size_t *replacementEnd
+);
+
 static int FLMatchSensitiveField(
     const char *input,
     size_t inputLength,
@@ -164,6 +172,19 @@ static int FLMatchSensitiveField(
             cursor++;
         }
         *replacementStart = cursor;
+
+        // A URL inside a sensitive value can contain the field's own
+        // delimiters (including a single quote). Keep masking the whole field.
+        if (cursor < inputLength && (quote || field->valueKind == FL_REDACT_TOKEN_VALUE)) {
+            // The field name may itself be the scheme, as in "token://".
+            size_t urlStart = input[cursor] == '/' ? index : cursor;
+            size_t userinfoStart, userinfoEnd;
+            if (FLMatchCredentialURL(
+                input, inputLength, urlStart, &userinfoStart, &userinfoEnd
+            )) {
+                cursor = userinfoEnd;
+            }
+        }
 
         if (quote) {
             int escaped = 0;
@@ -218,9 +239,12 @@ static int FLMatchCredentialURL(
             *replacementEnd = cursor;
             return 1;
         }
+        // RFC 3986 §3.2.1 permits every sub-delim, including ',', ';' and
+        // ')'. Stop at an authority boundary or enclosing log syntax instead.
         if (isspace((unsigned char)character) || character == '/' ||
-            character == '?' || character == '#' || character == ',' ||
-            character == ';' || character == ']' || character == ')') break;
+            character == '?' || character == '#' || character == '[' ||
+            character == ']' || character == '"' || character == '<' ||
+            character == '>' || character == '{' || character == '}') break;
         cursor++;
     }
     return 0;
