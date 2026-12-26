@@ -1,10 +1,3 @@
-//
-//  DNSServiceTests.swift
-//  EchoForge
-//
-//  Created by GitHub Copilot on 2026/1/14.
-//
-
 import ForgeBase
 import Foundation
 import NIO
@@ -15,790 +8,294 @@ import XCTest
 
 @testable import EchoForge
 
-private final class LockedBox<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Value
-
-    init(_ value: Value) {
-        self.storage = value
-    }
-
-    var value: Value {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage
-        }
-        set {
-            lock.lock()
-            storage = newValue
-            lock.unlock()
-        }
-    }
-}
-
-final class DNSServiceTests: XCTestCase {
-    var group: MultiThreadedEventLoopGroup!
-    var loop: EventLoop!
-
-    override func setUp() {
-        super.setUp()
-        group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        loop = group.next()
-    }
-
-    override func tearDown() {
-        try? group.syncShutdownGracefully()
-        super.tearDown()
-    }
-
-    // MARK: - A Query Tests
-
-    func testAQueryCacheMiss() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "A query cache miss")
-
-        let queryData = DNSMessageBuilder.buildAQuery(domain: "example.com")
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData, "Response should not be nil")
-                if let data = responseData {
-                    // Verify it's a valid DNS response
-                    XCTAssertGreaterThanOrEqual(
-                        data.count,
-                        12,
-                        "DNS response should have at least header"
-                    )
-
-                    // Check that response bit is set (QR=1)
-                    let flags = (UInt16(data[2]) << 8) | UInt16(data[3])
-                    XCTAssertTrue((flags & 0x8000) != 0, "QR bit should be set in response")
-                }
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("Query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    func testAQueryCacheHit() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp1 = expectation(description: "First A query")
-        let exp2 = expectation(description: "Second A query - cache hit")
-
-        let queryData = DNSMessageBuilder.buildAQuery(domain: "cached-example.com")
-        let buffer1 = FBDataPacketBuffer(queryData)
-
-        let firstResponseData = LockedBox<Data?>(nil)
-
-        // First query - cache miss
-        service.handleDNSPayload(buffer1, loop).whenComplete { result in
-            if case .success(let data) = result {
-                firstResponseData.value = data
-            }
-            exp1.fulfill()
-        }
-
-        wait(for: [exp1], timeout: 2.0)
-
-        // Second query - should hit cache
-        let buffer2 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer2, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData)
-                // Both responses should return the same fake IP
-                let count1 = responseData?.count ?? 0
-                let count2 = firstResponseData.value?.count ?? 1
-                XCTAssertEqual(count1, count2)
-                exp2.fulfill()
-            case .failure(let error):
-                XCTFail("Second query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp2], timeout: 2.0)
-    }
-
-    // MARK: - AAAA Query Tests
-
-    func testAAAAQueryFallback() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "AAAA query fallback")
-
-        // Build AAAA query manually
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0x1234)  // ID
-        writer.writeUInt16(0x0100)  // Flags: standard query
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.name("ipv6.example.com")
-        writer.writeUInt16(28)  // QTYPE: AAAA
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData)
-                if let data = responseData {
-                    // Should get a response with no answers (AAAA not supported)
-                    XCTAssertGreaterThanOrEqual(data.count, 12)
-
-                    // Check ANCOUNT should be 0 (no answer for AAAA)
-                    let anCount = (UInt16(data[6]) << 8) | UInt16(data[7])
-                    XCTAssertEqual(anCount, 0, "AAAA query should return no answers")
-                }
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("AAAA query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    // MARK: - PTR Query Tests
-
-    func testPTRQueryForFakeIP() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp1 = expectation(description: "Setup A query")
-        let exp2 = expectation(description: "PTR query for fake IP")
-
-        let domain = "reverse-test.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-        let buffer = FBDataPacketBuffer(queryData)
-
-        let fakeIPResponse = LockedBox<Data?>(nil)
-
-        // First, make an A query to get a fake IP assigned
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            if case .success(let data) = result {
-                fakeIPResponse.value = data
-            }
-            exp1.fulfill()
-        }
-
-        wait(for: [exp1], timeout: 2.0)
-
-        // Extract the assigned fake IP from the response and construct its PTR query
-        if let responseData = fakeIPResponse.value, responseData.count >= 12 {
-            let (assignedIPs, _) = MinimalDNSParser.extractAnswers(
-                from: FBDataPacketBuffer(responseData)
-            )
-            guard let assignedIP = assignedIPs.first else {
-                XCTFail("Expected fake IP answer from A query")
-                exp2.fulfill()
-                wait(for: [exp2], timeout: 2.0)
-                return
-            }
-            let octets = Array(assignedIP.rawValue)
-            XCTAssertEqual(octets.count, 4)
-            let ptrName = "\(octets[3]).\(octets[2]).\(octets[1]).\(octets[0]).in-addr.arpa"
-
-            var writer = FBPacketBufferWriter()
-            writer.writeUInt16(0x5678)  // ID
-            writer.writeUInt16(0x0100)  // Flags
-            writer.writeUInt16(1)  // QDCOUNT
-            writer.writeUInt16(0)  // ANCOUNT
-            writer.writeUInt16(0)  // NSCOUNT
-            writer.writeUInt16(0)  // ARCOUNT
-            writer.name(ptrName)
-            writer.writeUInt16(12)  // QTYPE: PTR
-            writer.writeUInt16(1)  // QCLASS: IN
-
-            let ptrQueryData = writer.data
-            let ptrBuffer = FBDataPacketBuffer(ptrQueryData)
-
-            service.handleDNSPayload(ptrBuffer, loop).whenComplete { result in
-                switch result {
-                case .success(let responseData):
-                    XCTAssertNotNil(responseData)
-                    if let data = responseData {
-                        XCTAssertGreaterThanOrEqual(data.count, 12)
-                        let anCount = (UInt16(data[6]) << 8) | UInt16(data[7])
-                        XCTAssertEqual(anCount, 1, "PTR query for assigned fake IP should answer locally")
-                    }
-                    exp2.fulfill()
-                case .failure(let error):
-                    XCTFail("PTR query failed: \(error)")
-                }
-            }
-        } else {
-            XCTFail("Expected A query response")
-            exp2.fulfill()
-        }
-
-        wait(for: [exp2], timeout: 2.0)
-    }
-
-    func testPTRQueryForNonFakeIP() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "PTR query for non-fake IP")
-
-        // Build PTR query for a non-fake IP (e.g., 8.8.8.8)
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0x9ABC)  // ID
-        writer.writeUInt16(0x0100)  // Flags
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.name("8.8.8.8.in-addr.arpa")
-        writer.writeUInt16(12)  // QTYPE: PTR
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        // This should be forwarded to upstream (will timeout in test but that's OK)
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            // We expect either success (if upstream responds) or nil (timeout)
-            // Either way, the query was processed
-            exp.fulfill()
-        }
-
-        wait(for: [exp], timeout: 5.0)
-    }
-
-    // MARK: - Upstream Forwarding Tests
-
-    func testUpstreamForwarding() {
-        // Use an unreachable upstream to test timeout behavior
-        let service = DNSService(
-            eventLoop: loop,
-            ttl: 300,
-            upstreamHost: "127.0.0.1",
-            upstreamPort: 19999  // Unlikely to be in use
-        )
-        let exp = expectation(description: "Upstream forwarding")
-
-        // Build a TXT query (not handled locally, should forward)
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0xDEF0)  // ID
-        writer.writeUInt16(0x0100)  // Flags
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.name("upstream.test.com")
-        writer.writeUInt16(16)  // QTYPE: TXT
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            // Should complete (likely with timeout/nil since upstream is unreachable)
-            // The important thing is that it attempts to forward
-            exp.fulfill()
-        }
-
-        wait(for: [exp], timeout: 5.0)
-    }
-
-    // MARK: - Policy Decision Routing Tests
-
-    func testPolicyDecisionHandleLocally() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Policy routes A query locally")
-
-        let queryData = DNSMessageBuilder.buildAQuery(domain: "local.example.com")
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData)
-                // A query should be handled locally, not forwarded
-                if let data = responseData {
-                    // Should have a valid response with an answer
-                    let anCount = (UInt16(data[6]) << 8) | UInt16(data[7])
-                    XCTAssertGreaterThan(anCount, 0, "A query should have an answer")
-                }
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("Local query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    func testPolicyDecisionPassthrough() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Policy passes through unsupported query")
-
-        // Build MX query (should be passed through)
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0x1122)  // ID
-        writer.writeUInt16(0x0100)  // Flags
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.name("mail.example.com")
-        writer.writeUInt16(15)  // QTYPE: MX
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            // Should attempt to forward (likely timeout, but that's OK for test)
-            exp.fulfill()
-        }
-
-        wait(for: [exp], timeout: 5.0)
-    }
-
-    // MARK: - Fast Path and Slow Path Interaction Tests
-
-    func testFastPathSuccess() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Fast path processes simple query")
-
-        // Simple, well-formed A query should use fast path
-        let queryData = DNSMessageBuilder.buildAQuery(domain: "fast.example.com")
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData)
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("Fast path query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    func testSlowPathFallback() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Slow path handles complex query")
-
-        // Query with compression pointers should fall to slow path
-        // For this test, we'll use a standard query but verify it works
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0x3344)  // ID
-        writer.writeUInt16(0x0100)  // Flags
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.name("slow.path.example.com")
-        writer.writeUInt16(1)  // QTYPE: A
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let responseData):
-                XCTAssertNotNil(responseData)
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("Slow path query failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    func testMalformedQueryHandling() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Malformed query handling")
-
-        // Create a truncated/malformed DNS query
-        let malformedData = Data([0x12, 0x34, 0x01, 0x00, 0x00, 0x01])  // Too short
-        let buffer = FBDataPacketBuffer(malformedData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            // Should handle gracefully (either error response or passthrough)
-            exp.fulfill()
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    // MARK: - Dial Decision Tests
-
-    func testResolveDialDecisionForRealIP() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Dial decision for real IP")
-
-        let realIP = IPv4Address("8.8.8.8")!
-
-        service.resolveDialDecision(realIP, loop).whenComplete { result in
-            switch result {
-            case .success(let decision):
-                XCTAssertEqual(decision.dialIP, realIP)
-                XCTAssertNil(decision.dialHost)
-                XCTAssertFalse(decision.fromFakeIP)
-                exp.fulfill()
-            case .failure(let error):
-                XCTFail("Dial decision failed: \(error)")
-            }
-        }
-
-        wait(for: [exp], timeout: 2.0)
-    }
-
-    func testResolveDialDecisionForFakeIP() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp1 = expectation(description: "Setup fake IP")
-        let exp2 = expectation(description: "Dial decision for fake IP")
-
-        let domain = "dial-test.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-        let buffer = FBDataPacketBuffer(queryData)
-
-        // First, create a fake IP mapping
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            exp1.fulfill()
-        }
-
-        wait(for: [exp1], timeout: 2.0)
-
-        // Now test dial decision for a fake IP
-        let fakeIP = IPv4Address("198.18.0.2")!  // Typical fake IP range
-
-        service.resolveDialDecision(fakeIP, loop).whenComplete { result in
-            switch result {
-            case .success(let decision):
-                // Should recognize it as fake IP
-                XCTAssertTrue(decision.fromFakeIP)
-                // Might have dialHost or dialIP depending on cache state
-                exp2.fulfill()
-            case .failure(let error):
-                XCTFail("Dial decision failed: \(error)")
-            }
-        }
-
-        wait(for: [exp2], timeout: 2.0)
-    }
-
-    // MARK: - Sweep Task Tests
-
-    func testSweepTaskStartStop() {
-        let service = DNSService(eventLoop: loop, ttl: 10)  // Short TTL for test
-        let exp = expectation(description: "Sweep task lifecycle")
-
-        service.startSweep()
-
-        // Give it a moment to start
-        loop.scheduleTask(in: .milliseconds(100)) {
+final class DNSServiceTests: DNSLoopbackTestCase {
+    private var service: DNSService!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let service = DNSService(eventLoop: loop, upstreamHost: "127.0.0.1", upstreamPort: peer.port)
+        self.service = service
+        addTeardownBlock {
             service.stopSweep()
-            exp.fulfill()
+            try service.eventLoop.submit {}.wait()
         }
-
-        wait(for: [exp], timeout: 2.0)
     }
 
-    func testSweepTaskCleansExpiredEntries() {
-        let service = DNSService(eventLoop: loop, ttl: 1)  // Very short TTL
-        let exp1 = expectation(description: "Create entry")
-        let exp2 = expectation(description: "Entry should expire")
+    private func submit(_ bytes: Data) -> EventLoopFuture<Data?> {
+        service.handleDNSPayload(FBDataPacketBuffer(bytes), loop)
+    }
 
-        let queryData = DNSMessageBuilder.buildAQuery(domain: "expiring.example.com")
-        let buffer1 = FBDataPacketBuffer(queryData)
+    private func response(_ bytes: Data) throws -> Data {
+        try XCTUnwrap(submit(bytes).wait())
+    }
 
-        let firstResponse = LockedBox<Data?>(nil)
-        let targetLoop = self.loop!
+    private func assignedIP(_ answer: Data) throws -> IPv4Address {
+        let (ips, ttls) = MinimalDNSParser.extractAnswers(from: FBDataPacketBuffer(answer))
+        XCTAssertEqual(ips.count, 1)
+        XCTAssertEqual(ttls, [300])
+        let ip = try XCTUnwrap(ips.first)
+        XCTAssertEqual(Array(ip.rawValue.prefix(2)), [198, 18])
+        return ip
+    }
 
-        // Create an entry
-        service.handleDNSPayload(buffer1, targetLoop).whenComplete { result in
-            if case .success(let data) = result {
-                firstResponse.value = data
-            }
-            exp1.fulfill()
+    // A subsequent forwarded query also acts as a barrier for prior datagrams
+    // on this socket. An unexpected duplicate A prefetch fails the wire check.
+    private func checkForwarding(_ query: Data) throws {
+        let result = submit(query)
+        let request = try peer.receive()
+        XCTAssertEqual(request.bytes.dropFirst(2), query.dropFirst(2))
+        try peer.send(request.noAnswers, to: request)
+        var expected = query
+        expected[2] = 0x81
+        expected[3] = 0x80
+        XCTAssertEqual(try result.wait(), expected)
+    }
+
+    func testAQueryCacheMiss() throws {
+        let answer = try response(dnsQuery("New.Test"))
+        XCTAssertEqual(answer.prefix(12), Data([0x12, 0x34, 0x84, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]))
+        _ = try assignedIP(answer)
+        let request = try peer.receive()
+        XCTAssertEqual(request.bytes.dropFirst(2), try dnsQuery("new.test").dropFirst(2))
+    }
+
+    func testAQueryCacheHit() throws {
+        let first = try assignedIP(response(dnsQuery("Cached.Test")))
+        let second = try response(dnsQuery("cached.test", id: 0x5678))
+        XCTAssertEqual(second.prefix(2), Data([0x56, 0x78]))
+        XCTAssertEqual(try assignedIP(second), first)
+    }
+
+    func testAAAAQueryFallback() throws {
+        let query = try dnsQuery("ipv6.test", type: 28)
+        var expected = query
+        expected[2] = 0x80
+        expected[3] = 0x80
+        XCTAssertEqual(try response(query), expected)
+    }
+
+    func testPTRQueryForFakeIP() throws {
+        let ip = try assignedIP(response(dnsQuery("Reverse.Test")))
+        let octets = ip.rawValue.reversed().map { String($0) }.joined(separator: ".")
+        let query = try dnsQuery("\(octets).in-addr.arpa", type: 12, id: 0x5678)
+        let answer = try response(query)
+
+        // Check the echoed question, compressed owner, PTR/IN, TTL, RDLENGTH
+        // and the entire normalized target, including its terminating root.
+        var expected = Data([0x56, 0x78, 0x84, 0x80, 0, 1, 0, 1, 0, 0, 0, 0])
+        expected.append(contentsOf: query.dropFirst(12))
+        expected.append(contentsOf: [0xc0, 12, 0, 12, 0, 1, 0, 0, 1, 44, 0, 14])
+        expected.append(contentsOf: "\u{7}reverse\u{4}test\0".utf8)
+        XCTAssertEqual(answer, expected)
+    }
+
+    func testPTRQueryForNonFakeIP() throws {
+        try checkForwarding(dnsQuery("1.0.0.127.in-addr.arpa", type: 12))
+        try checkForwarding(dnsQuery("42.0.18.198.in-addr.arpa", type: 12))
+    }
+
+    func testUpstreamForwarding() throws {
+        try checkForwarding(dnsQuery("txt.test", type: 16))
+    }
+
+    func testPolicyDecisionHandleLocally() throws {
+        let query = try dnsQuery("local.test")
+        let fast = try XCTUnwrap(DNSFastSniffer.sniffQuery(FBDataPacketBuffer(query)))
+        guard case .handleLocally = DNSPolicyEngine.decide(fast) else {
+            return XCTFail("A queries must be handled locally")
         }
+        _ = try assignedIP(response(query))
+    }
 
-        wait(for: [exp1], timeout: 2.0)
-        XCTAssertNotNil(firstResponse.value)
+    func testPolicyDecisionPassthrough() throws {
+        let query = try dnsQuery("any.test", type: 255)
+        let fast = try XCTUnwrap(DNSFastSniffer.sniffQuery(FBDataPacketBuffer(query)))
+        guard case .passthrough = DNSPolicyEngine.decide(fast) else {
+            return XCTFail("ANY queries must be forwarded")
+        }
+        try checkForwarding(query)
+        try checkForwarding(dnsQuery("mail.test", type: 15))
+    }
 
+    func testFastPathSuccess() throws {
+        let query = try dnsQuery("fast.test")
+        let fast = try XCTUnwrap(DNSFastSniffer.sniffQuery(FBDataPacketBuffer(query)))
+        let answer = try response(query)
+        XCTAssertEqual(answer.dropFirst(12).prefix(query.count - 12), fast.question.materialize())
+        _ = try assignedIP(answer)
+    }
+
+    func testSlowPathFallback() throws {
+        // The compressed root points to the zero high byte of QDCOUNT.
+        let query = Data([0x33, 0x44, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 97, 0xc0, 4, 0, 1, 0, 1])
+        XCTAssertNil(DNSFastSniffer.sniffQuery(FBDataPacketBuffer(query)))
+        let answer = try response(query)
+        XCTAssertEqual(answer.dropFirst(12).prefix(7), Data([1, 97, 0, 0, 1, 0, 1]))
+        _ = try assignedIP(answer)
+    }
+
+    func testMalformedQueryHandling() throws {
+        let old = EFLog.minimumLevel
+        defer { EFLog.minimumLevel = old }
+        EFLog.minimumLevel = .debug
+        XCTAssertEqual(EFLog.minimumLevel, .debug)
+        let answer = try response(Data([0x12, 0x34, 1, 0, 0, 1]))
+        XCTAssertEqual(answer, Data([0, 0, 0x80, 0x81, 0, 0, 0, 0, 0, 0, 0, 0]))
+    }
+
+    func testResolveDialDecisionForRealIP() throws {
+        for address in ["127.0.0.1", "198.18.0.2"] {
+            let ip = try XCTUnwrap(IPv4Address(address))
+            let decision = try service.resolveDialDecision(ip, loop).wait()
+            XCTAssertFalse(decision.fromFakeIP)
+            XCTAssertEqual(decision.dialIP, ip)
+            XCTAssertNil(decision.dialHost)
+        }
+    }
+
+    func testResolveDialDecisionForFakeIP() throws {
+        let ip = try assignedIP(response(dnsQuery("Dial.Test")))
+        let decision = try service.resolveDialDecision(ip, loop).wait()
+        XCTAssertTrue(decision.fromFakeIP)
+        XCTAssertEqual(decision.dialHost, "dial.test")
+        XCTAssertNil(decision.dialIP)
+    }
+
+    func testSweepTaskStartStop() throws {
+        let old = EFLog.minimumLevel
+        defer { EFLog.minimumLevel = old }
+        EFLog.minimumLevel = .debug
         service.startSweep()
+        service.startSweep()
+        let query = try dnsQuery("pending.test", type: 15)
+        let pending = submit(query)
+        let request = try peer.receive()
+        XCTAssertEqual(request.bytes.dropFirst(2), query.dropFirst(2))
+        service.stopSweep()
+        XCTAssertNil(try pending.wait())
+        try checkForwarding(query)
+    }
 
-        // Wait for TTL to expire and sweep to run
-        targetLoop.scheduleTask(in: .seconds(3)) {
+    func testSweepTaskCleansExpiredEntries() throws {
+        // Drive the cache's sweep cutoff explicitly, including the TTL boundary.
+        let clock = EmbeddedEventLoop()
+        let cache = DNSCache(eventLoop: clock)
+        let key = DNSCacheKey(domain: "expiring.test", type: .a)
+        let ip = try XCTUnwrap(IPv4Address("198.18.0.2"))
+        let cutoff = NIODeadline.now() + .seconds(300)
+        cache.insert(DNSCacheEntry(key: key, fakeIP: ip, expireAt: cutoff))
+        cache.sweepExpired(cutoff - .nanoseconds(1)) { XCTAssertTrue($0.isEmpty) }
+        XCTAssertEqual(cache.lookup(key)?.fakeIP, ip)
+        cache.sweepExpired(cutoff) { XCTAssertEqual($0.map(\.key), [key]) }
+        XCTAssertNil(cache.lookup(key))
+        cache.sweepExpired(cutoff) { XCTAssertTrue($0.isEmpty) }
+    }
+
+    func testQueuedRequestSurvivesServiceShutdown() throws {
+        let clock = EmbeddedEventLoop()
+        var local: DNSService? = DNSService(
+            eventLoop: clock, ttl: 1, upstreamHost: "127.0.0.1", upstreamPort: peer.port
+        )
+        let owner = { [weak local] in local }
+        local?.startSweep()
+        clock.advanceTime(by: .seconds(10))
+        local?.stopSweep()
+        clock.run()
+
+        // A live service would synthesize an AAAA response. A queued request
+        // whose owner has gone away must instead return the original bytes.
+        let query = try dnsQuery("shutdown.test", type: 28)
+        let pending = try XCTUnwrap(local?.handleDNSPayload(FBDataPacketBuffer(query), clock))
+        local = nil
+        XCTAssertNil(owner())
+        clock.run()
+        XCTAssertEqual(try pending.wait(), query)
+    }
+
+    func testThreeInterruptedForwardsOpenTheBreaker() throws {
+        let query = try dnsQuery("interrupted.test", type: 255)
+        for _ in 0..<3 {
+            let pending = submit(query)
+            XCTAssertEqual(try peer.receive().bytes.dropFirst(2), query.dropFirst(2))
             service.stopSweep()
-
-            // Query again - should be cache miss due to expiration
-            let buffer2 = FBDataPacketBuffer(queryData)
-            service.handleDNSPayload(buffer2, targetLoop).whenComplete { result in
-                // This is a new query after expiration
-                // Can't easily verify cache miss vs hit without internal access
-                // but at least verify it still works
-                if case .success(let data) = result {
-                    XCTAssertNotNil(data)
-                }
-                exp2.fulfill()
-            }
+            XCTAssertNil(try pending.wait())
         }
-
-        wait(for: [exp2], timeout: 6.0)
+        // A forwarded query would wait for its three-second upstream deadline.
+        let rejected = expectation(description: "Breaker rejects immediately")
+        submit(query).whenSuccess { response in
+            XCTAssertNil(response)
+            rejected.fulfill()
+        }
+        wait(for: [rejected], timeout: 1)
     }
 
-    // MARK: - Edge Cases
-
-    func testMultipleConcurrentQueries() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp1 = expectation(description: "Query 1")
-        let exp2 = expectation(description: "Query 2")
-        let exp3 = expectation(description: "Query 3")
-
-        let query1 = DNSMessageBuilder.buildAQuery(domain: "concurrent1.com")
-        let query2 = DNSMessageBuilder.buildAQuery(domain: "concurrent2.com")
-        let query3 = DNSMessageBuilder.buildAQuery(domain: "concurrent3.com")
-
-        service.handleDNSPayload(FBDataPacketBuffer(query1), loop).whenComplete { _ in
-            exp1.fulfill()
-        }
-
-        service.handleDNSPayload(FBDataPacketBuffer(query2), loop).whenComplete { _ in
-            exp2.fulfill()
-        }
-
-        service.handleDNSPayload(FBDataPacketBuffer(query3), loop).whenComplete { _ in
-            exp3.fulfill()
-        }
-
-        wait(for: [exp1, exp2, exp3], timeout: 2.0)
+    func testMultipleConcurrentQueries() throws {
+        // Ensure the lazy UDP bind has completed before issuing more misses.
+        let first = try assignedIP(response(dnsQuery("one.test")))
+        _ = try peer.receive()
+        let others = try ["two.test", "three.test"].map { submit(try dnsQuery($0)) }
+        let ips = try others.map { try assignedIP(XCTUnwrap($0.wait())) }
+        XCTAssertEqual(Set([first] + ips).count, 3)
     }
 
-    func testQueryWithEmptyDomain() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp = expectation(description: "Empty domain query")
-
-        // Build query with empty domain (just root label)
-        var writer = FBPacketBufferWriter()
-        writer.writeUInt16(0xABCD)  // ID
-        writer.writeUInt16(0x0100)  // Flags
-        writer.writeUInt16(1)  // QDCOUNT
-        writer.writeUInt16(0)  // ANCOUNT
-        writer.writeUInt16(0)  // NSCOUNT
-        writer.writeUInt16(0)  // ARCOUNT
-        writer.writeUInt8(0)  // Empty domain (root)
-        writer.writeUInt16(1)  // QTYPE: A
-        writer.writeUInt16(1)  // QCLASS: IN
-
-        let queryData = writer.data
-        let buffer = FBDataPacketBuffer(queryData)
-
-        service.handleDNSPayload(buffer, loop).whenComplete { _ in
-            // Should handle gracefully
-            exp.fulfill()
-        }
-
-        wait(for: [exp], timeout: 2.0)
+    func testQueryWithEmptyDomain() throws {
+        let answer = try response(dnsQuery(""))
+        XCTAssertEqual(answer.dropFirst(12).prefix(5), Data([0, 0, 1, 0, 1]))
+        _ = try assignedIP(answer)
     }
 
-    // MARK: - Prefetch Tests
-
-    func testPrefetchInflightTrackingPreventsDuplicateRequests() {
-        // Use an unreachable upstream to ensure prefetch requests don't complete immediately
-        let service = DNSService(
-            eventLoop: loop,
-            ttl: 300,
-            upstreamHost: "192.0.2.1",  // RFC 5737 TEST-NET-1, unreachable
-            upstreamPort: 53
-        )
-
-        let exp1 = expectation(description: "First query")
-        let exp2 = expectation(description: "Second query")
-
-        let domain = "inflight-test.example.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-
-        // First query - should trigger prefetch
-        let buffer1 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer1, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data, "First query should succeed")
-            case .failure(let error):
-                XCTFail("First query failed: \(error)")
-            }
-            exp1.fulfill()
-        }
-
-        // Second query immediately after - prefetch should still be in-flight
-        // This should NOT trigger a duplicate prefetch request
-        let buffer2 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer2, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data, "Second query should succeed")
-            case .failure(let error):
-                XCTFail("Second query failed: \(error)")
-            }
-            exp2.fulfill()
-        }
-
-        wait(for: [exp1, exp2], timeout: 1.0)
-        // The test verifies that the second query doesn't crash or fail
-        // due to duplicate prefetch attempts
+    func testPrefetchInflightTrackingPreventsDuplicateRequests() throws {
+        let ip = try assignedIP(response(dnsQuery("pending.test")))
+        let first = try peer.receive()
+        XCTAssertEqual(first.bytes.dropFirst(2), try dnsQuery("pending.test").dropFirst(2))
+        let decision = try service.resolveDialDecision(ip, loop).wait()
+        XCTAssertEqual(decision.dialHost, "pending.test")
+        try checkForwarding(dnsQuery("barrier.test", type: 255))
     }
 
-    func testPrefetchCooldownEnforcedAfterFailure() {
-        // Use an unreachable upstream to trigger prefetch failures
-        let service = DNSService(
-            eventLoop: loop,
-            ttl: 300,
-            upstreamHost: "192.0.2.1",  // RFC 5737 TEST-NET-1, unreachable
-            upstreamPort: 53
-        )
-
-        let exp1 = expectation(description: "First query")
-        let exp2 = expectation(description: "Wait for prefetch timeout")
-        let exp3 = expectation(description: "Second query during cooldown")
-
-        let domain = "cooldown-test.example.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-
-        // First query - will trigger a prefetch that will fail
-        let buffer1 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer1, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data, "First query should return fake IP")
-            case .failure(let error):
-                XCTFail("First query failed: \(error)")
-            }
-            exp1.fulfill()
-        }
-
-        wait(for: [exp1], timeout: 1.0)
-
-        // Wait for prefetch to timeout (implementation uses .seconds(2) timeout)
-        // and cooldown to be set. Using 2.5s to ensure timeout completes.
-        loop.scheduleTask(in: .milliseconds(2500)) {
-            exp2.fulfill()
-        }
-
-        wait(for: [exp2], timeout: 3.0)
-
-        // Make another query during cooldown period
-        // This should NOT trigger another prefetch due to cooldown
-        let buffer2 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer2, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data, "Second query should still return fake IP")
-            case .failure(let error):
-                XCTFail("Second query failed: \(error)")
-            }
-            exp3.fulfill()
-        }
-
-        wait(for: [exp3], timeout: 1.0)
-        // The test verifies that cooldown prevents excessive retry attempts
+    func testPrefetchCooldownEnforcedAfterFailure() throws {
+        let query = try dnsQuery("cooldown.test")
+        let ip = try assignedIP(response(query))
+        _ = try peer.receive()
+        // Wait for a later, longer relay deadline (3s vs 2s prefetch), not a sleep.
+        let forwarded = try dnsQuery("silent.test", type: 255)
+        let timeout = submit(forwarded)
+        XCTAssertEqual(try peer.receive().bytes.dropFirst(2), forwarded.dropFirst(2))
+        XCTAssertNil(try timeout.wait())
+        XCTAssertEqual(try assignedIP(response(query)), ip)
+        let decision = try service.resolveDialDecision(ip, loop).wait()
+        XCTAssertEqual(decision.dialHost, "cooldown.test")
+        try checkForwarding(dnsQuery("barrier.test", type: 255))
     }
 
-    func testPrefetchConcurrentRequestsSameDomain() {
-        // Use an unreachable upstream to keep prefetch in-flight
-        let service = DNSService(
-            eventLoop: loop,
-            ttl: 300,
-            upstreamHost: "192.0.2.1",  // RFC 5737 TEST-NET-1, unreachable
-            upstreamPort: 53
-        )
-
-        let exp1 = expectation(description: "Query 1")
-        let exp2 = expectation(description: "Query 2")
-        let exp3 = expectation(description: "Query 3")
-
-        let domain = "concurrent-prefetch.example.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-
-        // Fire three concurrent queries for the same domain
-        // Only the first should trigger a prefetch
-        let buffer1 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer1, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data)
-            case .failure(let error):
-                XCTFail("Query 1 failed: \(error)")
-            }
-            exp1.fulfill()
-        }
-
-        let buffer2 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer2, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data)
-            case .failure(let error):
-                XCTFail("Query 2 failed: \(error)")
-            }
-            exp2.fulfill()
-        }
-
-        let buffer3 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer3, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data)
-            case .failure(let error):
-                XCTFail("Query 3 failed: \(error)")
-            }
-            exp3.fulfill()
-        }
-
-        wait(for: [exp1, exp2, exp3], timeout: 1.0)
-        // All three queries should succeed and return the same fake IP
-        // Only one prefetch should be in-flight
+    func testPrefetchConcurrentRequestsSameDomain() throws {
+        let query = try dnsQuery("shared.test")
+        let pending = (0..<3).map { _ in submit(query) }
+        let ips = try pending.map { try assignedIP(XCTUnwrap($0.wait())) }
+        XCTAssertEqual(Set(ips).count, 1)
+        XCTAssertEqual(try peer.receive().bytes.dropFirst(2), query.dropFirst(2))
+        try checkForwarding(dnsQuery("barrier.test", type: 255))
     }
 
-    func testPrefetchSkipsWhenRealIPAlreadyCached() {
-        let service = DNSService(eventLoop: loop, ttl: 300)
-        let exp1 = expectation(description: "Setup with dialIP resolution")
-        let exp2 = expectation(description: "Subsequent query")
-
-        let domain = "cached-real-ip.example.com"
-        let queryData = DNSMessageBuilder.buildAQuery(domain: domain)
-        let buffer = FBDataPacketBuffer(queryData)
-
-        // First query to assign fake IP
-        service.handleDNSPayload(buffer, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data)
-            case .failure(let error):
-                XCTFail("First query failed: \(error)")
-            }
-            exp1.fulfill()
-        }
-
-        wait(for: [exp1], timeout: 2.0)
-
-        // Simulate a scenario where real IP is cached
-        // (In production, this would happen after successful prefetch)
-        // Make another query - if real IP exists, no prefetch should occur
-        let buffer2 = FBDataPacketBuffer(queryData)
-        service.handleDNSPayload(buffer2, loop).whenComplete { result in
-            switch result {
-            case .success(let data):
-                XCTAssertNotNil(data)
-            case .failure(let error):
-                XCTFail("Second query failed: \(error)")
-            }
-            exp2.fulfill()
-        }
-
-        wait(for: [exp2], timeout: 2.0)
+    func testPrefetchSkipsWhenRealIPAlreadyCached() throws {
+        let old = EFLog.minimumLevel
+        defer { EFLog.minimumLevel = old }
+        EFLog.minimumLevel = .debug
+        let query = try dnsQuery("cached.test")
+        let fake = try assignedIP(response(query))
+        let request = try peer.receive()
+        let parsed = try MinimalDNSParser.parseQuery(FBDataPacketBuffer(request.bytes))
+        XCTAssertEqual(parsed.question.name, "cached.test")
+        XCTAssertEqual(parsed.question.type, .a)
+        let real = try XCTUnwrap(IPv4Address("127.0.0.42"))
+        let answer = DNSMessageBuilder.buildAResponse(query: parsed, fakeIPv4: real, ttl: 5)
+        try peer.send(answer, to: request)
+        try checkForwarding(dnsQuery("first.test", type: 255))
+        XCTAssertEqual(try assignedIP(response(query)), fake)
+        let decision = try service.resolveDialDecision(fake, loop).wait()
+        XCTAssertTrue(decision.fromFakeIP)
+        XCTAssertEqual(decision.dialIP, real)
+        XCTAssertNil(decision.dialHost)
+        try checkForwarding(dnsQuery("second.test", type: 255))
     }
 }

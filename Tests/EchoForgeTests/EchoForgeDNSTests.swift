@@ -182,108 +182,108 @@ final class DNSCacheTests: XCTestCase {
     }
 }
 
-final class DNSUpstreamUDPRelayTests: XCTestCase {
-    func testUpstreamQueryTimeouts() {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { try? group.syncShutdownGracefully() }
-        let loop = group.next()
+final class DNSUpstreamUDPRelayTests: DNSLoopbackTestCase {
+    private func makeRelay() -> DNSUpstreamUDPRelay {
+        let eventLoop = loop!
         let relay = DNSUpstreamUDPRelay(
-            eventLoop: loop,
-            upstream: Upstream(host: "127.0.0.1", port: 9)
+            eventLoop: eventLoop,
+            upstream: Upstream(host: "127.0.0.1", port: UInt16(peer.port))
         )
-        let exp = expectation(description: "timeout")
-
-        loop.execute {
-            let payload = Data(repeating: 0, count: 12)
-            relay.query(payload, timeout: .milliseconds(50)).whenComplete { result in
-                switch result {
-                case .failure(let error):
-                    XCTAssertEqual(error as? DNSUpstreamError, .timeout)
-                    exp.fulfill()
-                case .success:
-                    XCTFail("Expected timeout, got success")
-                }
-            }
-        }
-
-        wait(for: [exp], timeout: 1.0)
+        addTeardownBlock { try eventLoop.submit { relay.stop() }.wait() }
+        return relay
     }
 
-    func testMaxPendingLimitRejectsNewQueries() {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { try? group.syncShutdownGracefully() }
-        let loop = group.next()
-        let relay = DNSUpstreamUDPRelay(
-            eventLoop: loop,
-            upstream: Upstream(host: "127.0.0.1", port: 9)
-        )
-        let exp = expectation(description: "max pending limit")
-
-        loop.execute {
-            // Start the relay to ensure channel is ready
-            relay.start().whenComplete { _ in
-                // Fill up the pending map with 4096 queries (maxPending limit)
-                // Note: 4096 matches the private maxPending constant in DNSUpstreamUDPRelay
-                // We use a long timeout to keep queries pending while we test the limit
-                var payload = Data(repeating: 0, count: 12)
-                for i in 0..<4096 {
-                    // Create unique transaction IDs to avoid collisions
-                    let txid = UInt16(i)
-                    payload[0] = UInt8(txid >> 8)
-                    payload[1] = UInt8(txid & 0xFF)
-                    _ = relay.query(payload, timeout: .seconds(10))
-                }
-
-                // Try to add one more query - this should fail with notReady
-                let overflowPayload = Data(repeating: 0xFF, count: 12)
-                relay.query(overflowPayload, timeout: .seconds(1)).whenComplete { result in
-                    switch result {
-                    case .failure(let error):
-                        XCTAssertEqual(
-                            error as? DNSUpstreamError,
-                            .notReady,
-                            "Expected .notReady error when pending map is full"
-                        )
-                        exp.fulfill()
-                    case .success:
-                        XCTFail("Expected .notReady error, but query succeeded")
-                    }
-
-                    // Clean up: stop the relay to cancel all pending queries
-                    relay.stop()
-                }
-            }
+    func testUpstreamQueryTimeouts() throws {
+        let relay = makeRelay()
+        let query = try dnsQuery("silent.test")
+        let pending = loop.flatSubmit { relay.query(query, timeout: .milliseconds(100)) }
+        XCTAssertEqual(try peer.receive().bytes.dropFirst(2), query.dropFirst(2))
+        XCTAssertThrowsError(try pending.wait()) {
+            XCTAssertEqual($0 as? DNSUpstreamError, .timeout)
         }
-
-        wait(for: [exp], timeout: 1.0)
+        let retry = loop.flatSubmit { relay.query(query) }
+        let request = try peer.receive()
+        try peer.send(request.noAnswers, to: request)
+        var expected = query
+        expected[2] = 0x81
+        expected[3] = 0x80
+        XCTAssertEqual(try retry.wait(), expected)
     }
 
-    func testStopFailsPendingQueriesWithStoppedError() {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { try? group.syncShutdownGracefully() }
-        let loop = group.next()
-        let relay = DNSUpstreamUDPRelay(
-            eventLoop: loop,
-            upstream: Upstream(host: "127.0.0.1", port: 9)
-        )
-        let exp = expectation(description: "stopped fails pending query")
+    func testMaxPendingLimitRejectsNewQueries() throws {
+        let relay = makeRelay()
+        try loop.flatSubmit { relay.start() }.wait()
+        let query = try dnsQuery("limit.test")
+        // Fill the table and check the limit in one loop turn, before any timer can fire.
+        let overflow = loop.flatSubmit {
+            for _ in 0..<4096 {
+                _ = relay.query(query, timeout: .seconds(10))
+            }
+            let result = relay.query(query)
+            relay.stop()
+            return result
+        }
+        XCTAssertThrowsError(try overflow.wait()) {
+            XCTAssertEqual($0 as? DNSUpstreamError, .notReady)
+        }
+    }
 
-        loop.execute {
-            relay.start().whenComplete { _ in
-                let payload = Data(repeating: 0, count: 12)
-                relay.query(payload, timeout: .seconds(10)).whenComplete { result in
-                    switch result {
-                    case .failure(let error):
-                        XCTAssertEqual(error as? DNSUpstreamError, .stopped)
-                        exp.fulfill()
-                    case .success:
-                        XCTFail("Expected .stopped error when relay stops")
-                    }
-                }
-                relay.stop()
+    func testStopFailsPendingQueriesWithStoppedError() throws {
+        let relay = makeRelay()
+        let query = try dnsQuery("pending.test")
+        let first = loop.flatSubmit { relay.query(query) }
+        _ = try peer.receive()
+        let second = loop.flatSubmit { relay.query(query) }
+        _ = try peer.receive()
+        try loop.submit { relay.stop() }.wait()
+        for result in [first, second] {
+            XCTAssertThrowsError(try result.wait()) {
+                XCTAssertEqual($0 as? DNSUpstreamError, .stopped)
             }
         }
+    }
 
-        wait(for: [exp], timeout: 1.0)
+    func testShortPayloadFailsBeforeOpeningRelay() throws {
+        let relay = makeRelay()
+        let short = Data(repeating: 0, count: 11)
+        let result = loop.flatSubmit { relay.query(short) }
+        XCTAssertThrowsError(try result.wait()) {
+            XCTAssertEqual($0 as? DNSUpstreamError, .invalidPayload)
+        }
+    }
+
+    func testSameClientIDRoutesOutOfOrderAndDropsUnrelatedPackets() throws {
+        let relay = makeRelay()
+        let other = try DNSLoopback(on: loop)
+        addTeardownBlock { try other.close() }
+        let first = try dnsQuery("one.test", id: 0xbeef)
+        let second = try dnsQuery("two.test", id: 0xbeef)
+        let a = loop.flatSubmit { relay.query(first) }
+        let one = try peer.receive()
+        let b = loop.flatSubmit { relay.query(second) }
+        let two = try peer.receive()
+        XCTAssertEqual(one.sender, two.sender)
+        XCTAssertNotEqual(one.bytes.prefix(2), two.bytes.prefix(2))
+        XCTAssertEqual(one.bytes.dropFirst(2), first.dropFirst(2))
+        XCTAssertEqual(two.bytes.dropFirst(2), second.dropFirst(2))
+
+        // A matching ID from another source must not consume the pending query.
+        var wrongSource = one.noAnswers
+        wrongSource[3] = 0x83
+        try other.send(wrongSource, to: one)
+        try peer.send(Data([0]), to: one)
+        var unknown = one.noAnswers
+        unknown[0] = 0
+        unknown[1] = 0
+        try peer.send(unknown, to: one)
+        try peer.send(two.noAnswers, to: two)
+        try peer.send(one.noAnswers, to: one)
+
+        for (pending, original) in [(a, first), (b, second)] {
+            var expected = original
+            expected[2] = 0x81
+            expected[3] = 0x80
+            XCTAssertEqual(try pending.wait(), expected)
+        }
     }
 }
