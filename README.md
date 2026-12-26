@@ -11,6 +11,7 @@ Swift 6 strict-concurrency monorepo consolidating reusable networking modules wi
 - **`ForgeKit`** (aggregate library product): Exposes `ForgeKit` alongside all platform-available Swift modules for direct `import`.
 - **`ForgeBase` / `ForgeBaseC`** (Apple + Linux): IPv4/CIDR utilities, packet buffers/views, and UDP/IPv4 packet construction. Uses `Network.IPv4Address` on Apple and a tested compatible `IPv4Address` type on Linux.
 - **`ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`** (Swift & C on Apple + Linux; ObjC on Apple): Privacy-aware structured logging and secret redaction. Uses Apple Unified Logging (`os.log`) and Objective-C adapter on Apple, and a portable non-`os.log` backend on Linux.
+- **`TunForge` / `TunForgeCore` / `Lwip`** (Apple: macOS 13+ / iOS 15+): Single vendored lwIP engine, Objective-C neutral runtime and TCP stack core, and Swift facade. Isolated to Apple platforms because it depends on Objective-C, Mach timing, and libdispatch.
 
 See [`docs/MIGRATION.md`](docs/MIGRATION.md) for upstream provenance, rollback instructions, and platform scope, and [`NOTICE`](NOTICE) for attribution and third-party license terms.
 

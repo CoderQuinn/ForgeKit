@@ -13,14 +13,25 @@ let isApplePlatform = true
 let isApplePlatform = false
 #endif
 
+var forgeKitProductTargets: [String] = [
+    "ForgeKit",
+    "ForgeBase",
+    "ForgeLogKit",
+]
+var forgeKitTargetDependencies: [Target.Dependency] = [
+    "ForgeBase",
+    "ForgeLogKit",
+]
+
+if isApplePlatform {
+    forgeKitProductTargets.append("TunForge")
+    forgeKitTargetDependencies.append("TunForge")
+}
+
 var products: [Product] = [
     .library(
         name: "ForgeKit",
-        targets: [
-            "ForgeKit",
-            "ForgeBase",
-            "ForgeLogKit",
-        ]
+        targets: forgeKitProductTargets
     ),
     .library(
         name: "ForgeBase",
@@ -41,12 +52,20 @@ var products: [Product] = [
 ]
 
 if isApplePlatform {
-    products.append(
+    products.append(contentsOf: [
         .library(
             name: "ForgeLogKitOC",
             targets: ["ForgeLogKitOC"]
-        )
-    )
+        ),
+        .library(
+            name: "TunForge",
+            targets: ["TunForge"]
+        ),
+        .library(
+            name: "TunForgeCore",
+            targets: ["TunForgeCore"]
+        ),
+    ])
 }
 
 var forgeLogKitTestDependencies: [Target.Dependency] = [
@@ -61,10 +80,7 @@ if isApplePlatform {
 var targets: [Target] = [
     .target(
         name: "ForgeKit",
-        dependencies: [
-            "ForgeBase",
-            "ForgeLogKit",
-        ],
+        dependencies: forgeKitTargetDependencies,
         swiftSettings: sharedSwiftSettings
     ),
     .target(
@@ -118,14 +134,74 @@ var targets: [Target] = [
 ]
 
 if isApplePlatform {
-    targets.append(
+    targets.append(contentsOf: [
         .target(
             name: "ForgeLogKitOC",
             dependencies: ["ForgeLogKitC"],
             path: "Sources/ForgeLogKitOC",
             publicHeadersPath: "."
-        )
-    )
+        ),
+        .target(
+            name: "Lwip",
+            dependencies: ["ForgeLogKitC"],
+            path: "Sources/Lwip",
+            exclude: [
+                "src/netif/slipif.c",
+                "src/apps/lwiperf",
+                "src/apps/http",
+            ],
+            publicHeadersPath: "custom/include",
+            cSettings: [
+                .headerSearchPath("custom"),
+                .headerSearchPath("custom/include"),
+                .headerSearchPath("src/include"),
+                .define("LWIP_IOS", .when(platforms: [.iOS])),
+                .define("LWIP_MACOS", .when(platforms: [.macOS])),
+                .define("TUNFORGE_DEBUG", .when(configuration: .debug)),
+                .define("TUNFORGE_RELEASE", .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "TunForgeCore",
+            dependencies: [
+                "Lwip",
+                "ForgeLogKitOC",
+                "ForgeLogKitC",
+            ],
+            path: "Sources/TunForgeCore",
+            publicHeadersPath: "include",
+            cSettings: [
+                .headerSearchPath("../Lwip/src/include"),
+                .headerSearchPath("../Lwip/custom"),
+                .define("TUNFORGE_DEBUG", .when(configuration: .debug)),
+                .define("TUNFORGE_RELEASE", .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "TunForge",
+            dependencies: ["TunForgeCore"],
+            path: "Sources/TunForge",
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "TunForgeTests",
+            dependencies: ["TunForge"],
+            path: "Tests/TunForgeTests",
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "TunForgeCoreTests",
+            dependencies: ["TunForgeCore"],
+            path: "Tests/TunForgeCoreTests",
+            cSettings: [
+                .headerSearchPath("../../Sources/Lwip/src/include"),
+                .headerSearchPath("../../Sources/Lwip/custom"),
+                .headerSearchPath("../../Sources/Lwip/custom/include"),
+                .headerSearchPath("../../Sources/TunForgeCore/include"),
+                .headerSearchPath("../../Sources/TunForgeCore"),
+            ]
+        ),
+    ])
 }
 
 let package = Package(
