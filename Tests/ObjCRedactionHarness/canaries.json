@@ -1,5 +1,75 @@
 [
   {
+    "id": "quoted-url-nested-pwd",
+    "input": "proxy_url=\"https://u;pwd=x@h/p;CANARY\"",
+    "expected": "proxy_url=\"<redacted>\"",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "single-quoted-url-nested-token",
+    "input": "proxy_url='https://u,token=LEFT@MID@h/p;CANARY-SINGLE',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "LEFT",
+      "MID",
+      "CANARY-SINGLE"
+    ]
+  },
+  {
+    "id": "quoted-url-nested-keys",
+    "input": "{\"proxy_url\":\"https://u;pwd='CANARY-A@h';secret=CANARY-B@h/p;CANARY-C\",\"ok\":true}",
+    "expected": "{\"proxy_url\":\"<redacted>\",\"ok\":true}",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C"
+    ]
+  },
+  {
+    "id": "quoted-url-nested-escaped",
+    "input": "token=\"https://u!pwd=x@h/p;left\\\"CANARY-ESC\",ready=true",
+    "expected": "token=\"<redacted>\",ready=true",
+    "canaries": [
+      "CANARY-ESC"
+    ]
+  },
+  {
+    "id": "unquoted-url-nested-shorter",
+    "input": "proxy_url=https://u;pwd='CANARY-A@h'CANARY-TAIL,ready=true",
+    "expected": "proxy_url=<redacted>,ready=true",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-TAIL"
+    ]
+  },
+  {
+    "id": "unquoted-url-embedded-key",
+    "input": "proxy_url=https://u!pwd=CANARY-A@h/p,ready=true",
+    "expected": "proxy_url=<redacted>,ready=true",
+    "canaries": [
+      "CANARY-A"
+    ]
+  },
+  {
+    "id": "quoted-url-then-secret",
+    "input": "proxy_url='https://public.example';secret='CANARY-L@CANARY-R',ready=true",
+    "expected": "proxy_url='<redacted>';secret='<redacted>',ready=true",
+    "canaries": [
+      "CANARY-L",
+      "CANARY-R"
+    ]
+  },
+  {
+    "id": "quoted-url-nested-unclosed",
+    "input": "proxy_url=\"https://u;pwd=x@h/p;CANARY-UNCLOSED,tail",
+    "expected": "proxy_url=\"<redacted>",
+    "canaries": [
+      "CANARY-UNCLOSED"
+    ]
+  },
+  {
     "id": "url-adjacent-non-name-separators",
     "input": "https://public.example:secret=LEFT@CANARY-A https://public.example!pwd='LEFT@CANARY-B' https://public.example|token=LEFT@CANARY-C,ok=1",
     "expected": "https://<redacted>:secret=<redacted> https://<redacted>!pwd='<redacted>' https://<redacted>|token=<redacted>,ok=1",

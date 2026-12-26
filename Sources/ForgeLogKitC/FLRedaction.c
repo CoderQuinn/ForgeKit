@@ -112,18 +112,34 @@ static void FLAppend(
     writer->count += length;
 }
 
-static int FLMatchCredentialURL(
-    const char *input,
-    size_t inputLength,
-    size_t index,
-    size_t *replacementStart,
-    size_t *replacementEnd
-);
-
 typedef struct {
     size_t start;
     size_t lastAt;
 } FLUserinfoRange;
+
+static size_t FLFieldValueEnd(
+    const char *input, size_t inputLength, size_t cursor, char quote,
+    FLSensitiveValueKind kind
+) {
+    if (quote) {
+        int escaped = 0;
+        while (cursor < inputLength) {
+            char character = input[cursor];
+            if (!escaped && character == quote) break;
+            escaped = !escaped && character == '\\';
+            if (character != '\\') escaped = 0;
+            cursor++;
+        }
+    } else if (kind == FL_REDACT_LINE_VALUE) {
+        while (cursor < inputLength && input[cursor] != '\r' &&
+               input[cursor] != '\n') cursor++;
+    } else {
+        while (cursor < inputLength && !FLIsValueDelimiter(input[cursor])) {
+            cursor++;
+        }
+    }
+    return cursor;
+}
 
 static int FLMatchSensitiveField(
     const char *input,
@@ -131,7 +147,7 @@ static int FLMatchSensitiveField(
     size_t index,
     size_t *replacementStart,
     size_t *replacementEnd,
-    FLUserinfoRange *userinfo
+    char *valueQuote
 ) {
     if (index > 0 && FLIsNameCharacter(input[index - 1])) return 0;
 
@@ -179,37 +195,8 @@ static int FLMatchSensitiveField(
         }
         *replacementStart = cursor;
 
-        // A URL inside a sensitive value can contain the field's own
-        // delimiters (including a single quote). Keep masking the whole field.
-        if (userinfo && cursor < inputLength &&
-            (quote || field->valueKind == FL_REDACT_TOKEN_VALUE)) {
-            // The field name may itself be the scheme, as in "token://".
-            size_t urlStart = input[cursor] == '/' ? index : cursor;
-            if (FLMatchCredentialURL(
-                input, inputLength, urlStart, &userinfo->start, &userinfo->lastAt
-            )) {
-                cursor = userinfo->lastAt;
-            }
-        }
-
-        if (quote) {
-            int escaped = 0;
-            while (cursor < inputLength) {
-                char character = input[cursor];
-                if (!escaped && character == quote) break;
-                escaped = !escaped && character == '\\';
-                if (character != '\\') escaped = 0;
-                cursor++;
-            }
-        } else if (field->valueKind == FL_REDACT_LINE_VALUE) {
-            while (cursor < inputLength && input[cursor] != '\r' &&
-                   input[cursor] != '\n') cursor++;
-        } else {
-            while (cursor < inputLength && !FLIsValueDelimiter(input[cursor])) {
-                cursor++;
-            }
-        }
-
+        *valueQuote = quote;
+        cursor = FLFieldValueEnd(input, inputLength, cursor, quote, field->valueKind);
         *replacementEnd = cursor;
         return 1;
     }
@@ -260,28 +247,69 @@ static int FLMatchCredentialURL(
 // and let the outer scanner consume the entire field, including any bytes
 // after '@'. Only split if the field actually spans the final '@'.
 static size_t FLAdjacentFieldBoundary(
-    const char *input, size_t length, FLUserinfoRange range, size_t end
+    const char *input, size_t length, FLUserinfoRange range, size_t *coveredEnd
 ) {
-    size_t chainStart = end;
-    size_t nextDelimiter = end;
+    size_t chainStart = range.lastAt;
+    size_t nextDelimiter = range.lastAt;
+    *coveredEnd = range.lastAt;
     for (size_t i = range.start; i < range.lastAt; i++) {
         if (FLIsNameCharacter(input[i])) continue;
         size_t key = i + 1;
         if (input[key] == '\'') key++;
         if (key >= range.lastAt) continue;
         size_t valueStart, valueEnd;
-        if (!FLMatchSensitiveField(input, length, key, &valueStart, &valueEnd, NULL) ||
+        char quote;
+        if (!FLMatchSensitiveField(input, length, key, &valueStart, &valueEnd, &quote) ||
             valueStart > range.lastAt) continue;
         if (i != nextDelimiter) {
             chainStart = i > range.start && input[i - 1] == ')' ? i - 1 : i;
         }
-        if (range.lastAt < valueEnd) return chainStart;
+        if (range.lastAt < valueEnd) {
+            *coveredEnd = valueEnd;
+            if (quote && valueEnd < length) (*coveredEnd)++;
+            return chainStart;
+        }
         // Preserve adjacent keys only if no unmasked bytes separate values.
         nextDelimiter = valueEnd;
-        if (input[valueEnd] == '\'') nextDelimiter++;
+        if (quote) nextDelimiter++;
         i = nextDelimiter - 1;
     }
-    return end;
+    return range.lastAt;
+}
+
+// Field syntax establishes a minimum extent. URL parsing may extend it but
+// must never expose bytes already covered by the enclosing field.
+static size_t FLExtendFieldForURL(
+    const char *input, size_t length, size_t index, size_t start, size_t end, char quote
+) {
+    if (start == length || end == length || quote == '"') return end;
+    FLUserinfoRange range;
+    size_t urlStart = input[start] == '/' ? index : start;
+    if (!FLMatchCredentialURL(input, length, urlStart, &range.start, &range.lastAt)) {
+        return end;
+    }
+
+    if (quote) {
+        if (end > range.lastAt) return end;
+        // A single quote is legal in userinfo, but it can also close a
+        // quoted URL immediately before a separate sensitive field.
+        range.start = end + 1;
+        size_t coveredEnd;
+        if (range.start < range.lastAt &&
+            FLAdjacentFieldBoundary(input, length, range, &coveredEnd) == range.start &&
+            FLIsValueDelimiter(input[range.start])) return end;
+        return FLFieldValueEnd(input, length, range.lastAt, quote, FL_REDACT_TOKEN_VALUE);
+    }
+
+    size_t tokenEnd = FLFieldValueEnd(input, length, range.lastAt, 0, FL_REDACT_TOKEN_VALUE);
+    size_t coveredEnd;
+    size_t boundary = FLAdjacentFieldBoundary(input, length, range, &coveredEnd);
+    if (boundary >= end && boundary < range.lastAt &&
+        FLIsValueDelimiter(input[boundary]) && coveredEnd >= tokenEnd) {
+        return boundary;
+    }
+    if (coveredEnd > tokenEnd) tokenEnd = coveredEnd;
+    return tokenEnd > end ? tokenEnd : end;
 }
 
 static const char *FLFindBytes(
@@ -374,7 +402,7 @@ size_t FLLogCRedactMessage(
     while (index < inputLength) {
         size_t replacementStart = 0;
         size_t replacementEnd = 0;
-        FLUserinfoRange userinfo = { 0, 0 };
+        char quote;
         const char *replacement = FLRedactedValue;
         size_t replacementLength = sizeof(FLRedactedValue) - 1;
 
@@ -382,14 +410,14 @@ size_t FLLogCRedactMessage(
             replacementStart = index;
             replacement = FLRedactedPrivateKey;
             replacementLength = sizeof(FLRedactedPrivateKey) - 1;
-        } else if (!FLMatchSensitiveField(
-            message,
-            inputLength,
-            index,
-            &replacementStart,
-            &replacementEnd,
-            &userinfo
+        } else if (FLMatchSensitiveField(
+            message, inputLength, index, &replacementStart, &replacementEnd, &quote
         )) {
+            replacementEnd = FLExtendFieldForURL(
+                message, inputLength, index, replacementStart, replacementEnd, quote
+            );
+        } else {
+            FLUserinfoRange userinfo;
             if (!FLMatchCredentialURL(
                 message, inputLength, index, &userinfo.start, &userinfo.lastAt
             )) {
@@ -397,11 +425,9 @@ size_t FLLogCRedactMessage(
                 continue;
             }
             replacementStart = userinfo.start;
-            replacementEnd = userinfo.lastAt;
-        }
-        if (userinfo.lastAt) {
+            size_t coveredEnd;
             replacementEnd = FLAdjacentFieldBoundary(
-                message, inputLength, userinfo, replacementEnd
+                message, inputLength, userinfo, &coveredEnd
             );
         }
 
