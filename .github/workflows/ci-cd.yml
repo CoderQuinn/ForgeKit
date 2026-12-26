@@ -93,6 +93,36 @@ jobs:
           set -euo pipefail
           swift test --configuration release -Xswiftc -warnings-as-errors
 
+      - name: Test ForgeLogKit Objective-C redaction
+        shell: bash
+        run: ./Scripts/test-objc-redaction.sh
+
+      # Check the SwiftPM lockfile before xcodebuild can replace it.
+      - &verify_public_boundary
+        name: Verify public dependencies and native sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -c 'import sys; print(sys.version); sys.exit(0 if sys.version_info >= (3, 9) else "Python 3.9+ required")'
+          clang --version
+          swift package resolve
+          python3 -B Scripts/verify_public_boundary.py
+          python3 -B Scripts/test_public_boundary.py
+
+      - &verify_external_consumer
+        name: Verify external consumer from empty caches at the public revision
+        if: >-
+          ${{ github.repository == 'CoderQuinn/ForgeKit' &&
+              (github.event_name == 'push' ||
+               (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+        shell: bash
+        env:
+          # A missing PR head must fail validation, never fall back to the merge SHA.
+          REVISION: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -B Scripts/verify-external-consumer.py --revision "$REVISION"
+
       - name: Build unsigned generic iOS device (Debug and Release)
         shell: bash
         run: |
@@ -171,6 +201,21 @@ jobs:
         run: |
           set -euo pipefail
           swift test --configuration release -Xswiftc -warnings-as-errors
+
+      - name: Ensure Python and Clang are available inside the Swift container
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=()
+          command -v python3 >/dev/null || packages+=(python3)
+          command -v clang >/dev/null || packages+=(clang)
+          if (( ${#packages[@]} )); then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
+
+      - *verify_public_boundary
+      - *verify_external_consumer
 
   release-verify:
     name: Verify Release Preconditions (Read-Only)

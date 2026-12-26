@@ -35,12 +35,19 @@ All Swift targets use Swift 6 strict concurrency with `NonisolatedNonsendingByDe
 
 ## Local Checks
 
-Open `Package.swift` in Xcode, or run:
+Open `Package.swift` in Xcode or run the following commands from the package root. The Debug command passes both `-Xcc` flags to Clang to include C and Objective-C code in coverage reports.
 
 ```bash
 swift package describe
-swift test --configuration debug --enable-code-coverage -Xswiftc -warnings-as-errors
+swift test --configuration debug --enable-code-coverage -Xswiftc -warnings-as-errors \
+  -Xcc -fprofile-instr-generate -Xcc -fcoverage-mapping
 swift test --configuration release -Xswiftc -warnings-as-errors
+```
+
+On macOS, run the standalone ForgeLogKit redaction harness to check the C and Objective-C logging paths against the [shared test cases](Tests/ObjCRedactionHarness/canaries.json). Add `--coverage` to export `.build/objc-redaction/harness.lcov`.
+
+```bash
+./Scripts/test-objc-redaction.sh
 ```
 
 Check the public dependency graph and native inputs from the package root with Python 3.9+, SwiftPM and Clang. Resolve first to generate the local `Package.resolved`.
@@ -57,17 +64,18 @@ To [verify an external consumer](docs/MIGRATION.md#external-consumer-verificatio
 python3 -B Scripts/verify-external-consumer.py --revision "$FORGEKIT_SHA"
 ```
 
-Unsigned generic iOS device builds (macOS with Xcode 26.6):
+On macOS with Xcode 26.6, run unsigned Debug and Release builds for a generic iOS device after the boundary checks. Xcode can replace `Package.resolved`. The project-specific setting adds `-warnings-as-errors` only to ForgeKit's Swift targets and preserves inherited flags. This avoids a conflict with `-suppress-warnings` on external packages such as `swift-nio`.
 
 ```bash
 for config in Debug Release; do
   xcodebuild build \
     -scheme ForgeKit \
-    -configuration "${config}" \
+    -configuration "$config" \
     -destination 'generic/platform=iOS' \
     -derivedDataPath .build/xcode-ios \
     CODE_SIGNING_ALLOWED=NO \
-    SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+    'OTHER_SWIFT_FLAGS=$(inherited) $(CI_SWIFT_FLAGS_$(PROJECT_NAME))' \
+    CI_SWIFT_FLAGS_ForgeKit=-warnings-as-errors
 done
 ```
 
@@ -79,8 +87,10 @@ Workflow: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
 Runs on `pull_request`, pushes to `main`, and `workflow_dispatch` on read-only runners (`contents: read`, `persist-credentials: false`, pinned action SHA and container digest). Both jobs verify `git HEAD == GITHUB_SHA`:
 
-- **macOS & iOS (`macos-26`)**: pins `DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`, asserts **Xcode 26.6** and **Apple Swift 6.3.3**, runs `swift package describe`, Debug & Release `swift test -Xswiftc -warnings-as-errors`, and unsigned Debug & Release `generic/platform=iOS` builds (`CODE_SIGNING_ALLOWED=NO`, `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`).
+- **macOS & iOS (`macos-26`)** pins `DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`, verifies **Xcode 26.6** and **Apple Swift 6.3.3**, and runs `swift package describe`. In both Debug and Release, CI runs `swift test -Xswiftc -warnings-as-errors` and builds for `generic/platform=iOS` with `CODE_SIGNING_ALLOWED=NO`. Each iOS build fails if the Swift driver log lacks `-warnings-as-errors` for any of the six first-party Swift modules. The macOS job also runs the standalone Objective-C redaction harness once after the Swift tests.
 - **Linux (`ubuntu-24.04`, pinned `swift:6.4.4` container)**: asserts **Swift 6.4.4**, runs `swift package describe`, and Debug & Release `swift test -Xswiftc -warnings-as-errors`.
+
+Both jobs check the public dependency graph and native sources, then run the boundary tests. For pull requests, these checks and the Swift tests use GitHub's test merge commit. Both jobs also run the external consumer with empty caches against the exact head SHA of a same-repository PR or the pushed SHA on `CoderQuinn/ForgeKit` main. Fork PRs skip only the external consumer because their head commits may be unavailable from the official repository.
 
 ### Manual Release Steps
 
