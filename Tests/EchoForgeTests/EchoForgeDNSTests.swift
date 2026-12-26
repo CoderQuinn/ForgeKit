@@ -189,7 +189,7 @@ final class DNSUpstreamUDPRelayTests: DNSLoopbackTestCase {
             eventLoop: eventLoop,
             upstream: Upstream(host: "127.0.0.1", port: UInt16(peer.port))
         )
-        addTeardownBlock { try eventLoop.submit { relay.stop() }.wait() }
+        addTeardownBlock { try await eventLoop.submit { relay.stop() }.get() }
         return relay
     }
 
@@ -255,7 +255,7 @@ final class DNSUpstreamUDPRelayTests: DNSLoopbackTestCase {
     func testSameClientIDRoutesOutOfOrderAndDropsUnrelatedPackets() throws {
         let relay = makeRelay()
         let other = try DNSLoopback(on: loop)
-        addTeardownBlock { try other.close() }
+        addTeardownBlock { try await other.close() }
         let first = try dnsQuery("one.test", id: 0xbeef)
         let second = try dnsQuery("two.test", id: 0xbeef)
         let a = loop.flatSubmit { relay.query(first) }

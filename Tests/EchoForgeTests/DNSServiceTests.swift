@@ -17,7 +17,8 @@ final class DNSServiceTests: DNSLoopbackTestCase {
         self.service = service
         addTeardownBlock {
             service.stopSweep()
-            try service.eventLoop.submit {}.wait()
+            // stopSweep enqueues its work on this loop. Wait for it before closing the peer.
+            try await service.eventLoop.submit {}.get()
         }
     }
 

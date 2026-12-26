@@ -78,8 +78,8 @@ final class DNSLoopback: Sendable {
         try channel.writeAndFlush(reply).wait()
     }
 
-    func close() throws {
-        try channel.close().wait()
+    func close() async throws {
+        try await channel.close()
     }
 }
 
@@ -90,10 +90,11 @@ class DNSLoopbackTestCase: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        addTeardownBlock { try group.syncShutdownGracefully() }
+        // XCTest runs teardown blocks in reverse order. Keep the loop alive until all peers close.
+        addTeardownBlock { try await group.shutdownGracefully() }
         loop = group.next()
         let peer = try DNSLoopback(on: loop)
         self.peer = peer
-        addTeardownBlock { try peer.close() }
+        addTeardownBlock { try await peer.close() }
     }
 }
