@@ -201,24 +201,39 @@
 
 - (void)testSyntheticRecvErr_abortsConnection {
     XCTestExpectation *exp = [self expectationWithDescription:@"terminatedAfterRecvErr"];
-    // Hold a strong ref across the wait: onTerminated is delivered asynchronously on the
-    // connection's callback queue and captures self weakly, so the connection must outlive
-    // the synchronous packets-queue block.
-    __block TFTCPConnection *connRef = nil;
+    exp.assertForOverFulfill = YES;
+    __block TFTCPConnection *conn = nil;
     [TFGlobalScheduler.shared packetsPerformSync:^{
         struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
         XCTAssertNotEqual(pcb, NULL);
-        connRef = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
-        [connRef markActive];
-        connRef.onTerminated = ^(TFTCPConnection *c, TFTCPConnectionTerminationReason reason) {
+        if (!pcb) return;
+        conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn markActive];
+        conn.onTerminated = ^(TFTCPConnection *c, TFTCPConnectionTerminationReason reason) {
             XCTAssertEqual(reason, TFTCPConnectionTerminationReasonAbort);
             [exp fulfill];
         };
         struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 1, PBUF_RAM);
-        XCTAssertNotEqual(p, NULL);
-        (void)TFTCPConnectionTestingDeliverInboundWithErr(connRef, p, ERR_BUF);
+        if (!p) {
+            XCTFail(@"Expected incoming buffer");
+            [conn abort];
+            return;
+        }
+        // The registered recv callback owns one reference. Keep a second one
+        // so its release can be checked independently of the callback status.
+        pbuf_ref(p);
+        err_t result = TFTCPConnectionTestingDeliverInboundWithErr(conn, p, ERR_BUF);
+        XCTAssertEqual(result, ERR_ABRT);
+        XCTAssertEqual(p->ref, 1);
+        XCTAssertEqual(pbuf_free(p), 1);
+        XCTAssertFalse(conn.alive);
+        XCTAssertFalse(TFTCPConnectionTestingHasPCB(conn));
+        XCTAssertEqual([conn writeBytes:"x" length:1].status, TFTCPWriteClosed);
+        XCTAssertEqual(TFTCPConnectionTestingDeliverInboundWithErr(conn, NULL, ERR_BUF), ERR_ARG);
+        [conn abort];
     }];
-    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [self waitForExpectations:@[ exp ] timeout:3];
+    XCTAssertFalse(conn.alive);
 }
 
 - (void)testSyntheticFIN_invokesReadEOF {

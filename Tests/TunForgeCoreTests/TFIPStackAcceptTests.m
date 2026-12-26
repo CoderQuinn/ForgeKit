@@ -484,7 +484,7 @@ static uint32_t TFIPAddr(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
         [TFGlobalScheduler.shared packetsPerformSync:^{
             TFTCPConnectionTestingAccelerateNewStateTimeout(conn);
             err_t r = TFTCPConnectionTestingTriggerPoll(conn);
-            XCTAssertEqual(r, ERR_OK);
+            XCTAssertEqual(r, ERR_ABRT);
         }];
     }
                             expectation:acceptExp];
@@ -608,7 +608,7 @@ static uint32_t TFIPAddr(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
             TFTCPConnection *connection = box.connection;
             XCTAssertNotNil(connection);
             TFTCPConnectionTestingAccelerateNewStateTimeout(connection);
-            XCTAssertEqual(TFTCPConnectionTestingTriggerPoll(connection), ERR_OK);
+            XCTAssertEqual(TFTCPConnectionTestingTriggerPoll(connection), ERR_ABRT);
         }
     }];
     [self waitForExpectations:terminationExpectations timeout:10];

@@ -17,7 +17,7 @@
 - (void)notifyActiveOnceLocked;
 - (void)receivedPcbDestroyed;
 - (void)terminateLocked:(TFTCPConnectionTerminationReason)reason;
-- (void)tryGracefulCloseLocked;
+- (err_t)tryGracefulCloseLocked;
 @end
 
 static struct tcp_pcb *TFActivePCBOnPort(u16_t port) {
@@ -66,6 +66,9 @@ static struct tcp_pcb *TFActivePCBOnPort(u16_t port) {
                 if (status == ERR_MEM) pbuf_free(p);
                 XCTAssertEqual(pbuf_free(p), 1);
             }
+            // An error for a different PCB did not abort either transport.
+            XCTAssertEqual(first->recv(first->callback_arg, second, NULL, ERR_BUF), ERR_OK);
+            XCTAssertEqual(first->poll(NULL, NULL), ERR_OK);
             XCTAssertEqual(first->sent(first->callback_arg, second, 1), ERR_OK);
             XCTAssertEqual(first->poll(first->callback_arg, second), ERR_OK);
             first->errf(NULL, ERR_RST);
@@ -103,7 +106,7 @@ static struct tcp_pcb *TFActivePCBOnPort(u16_t port) {
         XCTAssertEqual(pcb->sent, NULL);
         XCTAssertEqual(pcb->poll, NULL);
         XCTAssertEqual(pcb->errf, NULL);
-        [conn tryGracefulCloseLocked];
+        XCTAssertEqual([conn tryGracefulCloseLocked], ERR_OK);
         [conn terminateLocked:TFTCPConnectionTerminationReasonAbort];
         conn.pcb = NULL;
         tcp_abort(pcb);
@@ -131,7 +134,7 @@ static struct tcp_pcb *TFActivePCBOnPort(u16_t port) {
             conn.pcb = NULL;
             tcp_abort(pcb);
             if (retry) {
-                [conn tryGracefulCloseLocked];
+                XCTAssertEqual([conn tryGracefulCloseLocked], ERR_OK);
             } else {
                 [conn gracefulClose];
             }
@@ -370,22 +373,29 @@ static struct tcp_pcb *TFActivePCBOnPort(u16_t port) {
 
 - (void)testNewStateTimeout_abortsWithoutMarkActive {
     XCTestExpectation *exp = [self expectationWithDescription:@"newTimeout"];
-    __block TFTCPConnection *connRef = nil;
+    exp.assertForOverFulfill = YES;
+    __block TFTCPConnection *conn = nil;
     [TFGlobalScheduler.shared packetsPerformSync:^{
         struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
         XCTAssertNotEqual(pcb, NULL);
-        connRef = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
-        connRef.onTerminated = ^(TFTCPConnection *c, TFTCPConnectionTerminationReason reason) {
-            (void)c;
+        if (!pcb) return;
+        u16_t port = pcb->local_port;
+        conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        conn.onTerminated = ^(TFTCPConnection *c, TFTCPConnectionTerminationReason reason) {
             XCTAssertEqual(reason, TFTCPConnectionTerminationReasonAbort);
             [exp fulfill];
         };
-        TFTCPConnectionTestingAccelerateNewStateTimeout(connRef);
-        err_t r = TFTCPConnectionTestingTriggerPoll(connRef);
-        XCTAssertEqual(r, ERR_OK);
+        XCTAssertEqual(TFActivePCBOnPort(port), pcb);
+        TFTCPConnectionTestingAccelerateNewStateTimeout(conn);
+        XCTAssertEqual(TFTCPConnectionTestingTriggerPoll(conn), ERR_ABRT);
+        XCTAssertFalse(conn.alive);
+        XCTAssertFalse(TFTCPConnectionTestingHasPCB(conn));
+        XCTAssertEqual(TFActivePCBOnPort(port), NULL);
+        XCTAssertEqual(TFTCPConnectionTestingTriggerPoll(conn), ERR_ARG);
+        [conn abort];
     }];
-    [self waitForExpectationsWithTimeout:3 handler:nil];
-    XCTAssertFalse(connRef.alive);
+    [self waitForExpectations:@[ exp ] timeout:3];
+    XCTAssertFalse(conn.alive);
 }
 
 - (void)testOnActivated_runsOnPerConnectionQueueNotConnectionsQueue {

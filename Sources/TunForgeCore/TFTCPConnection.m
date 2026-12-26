@@ -390,15 +390,16 @@ typedef NS_ENUM(NSInteger, TFTCPConnectionState) {
     // inflight backpressure is enforced at recv-time via shouldAllowRecv:
 }
 
-- (void)tryGracefulCloseLocked {
+// Return the lwIP callback result, including an abort during a poll-driven retry.
+- (err_t)tryGracefulCloseLocked {
     TF_ASSERT_ON_PACKETS_QUEUE();
 
     if (!self.alive || self.state == TFTCPConnectionClosed)
-        return;
+        return ERR_OK;
 
     if (!self.pcb) {
         [self terminateLocked:TFTCPConnectionTerminationReasonClose];
-        return;
+        return ERR_OK;
     }
 
     self.state = TFTCPConnectionClosing;
@@ -420,31 +421,35 @@ typedef NS_ENUM(NSInteger, TFTCPConnectionState) {
         break;
 
     default:
-        [self abortLocked:TFTCPConnectionTerminationReasonAbort];
-        break;
+        return [self abortLocked:TFTCPConnectionTerminationReasonAbort];
     }
+    return ERR_OK;
 }
 
-- (void)abortLocked:(TFTCPConnectionTerminationReason)reason {
+- (err_t)abortLocked:(TFTCPConnectionTerminationReason)reason {
     TF_ASSERT_ON_PACKETS_QUEUE();
 
     if (!self.alive)
-        return;
+        return ERR_OK;
     if (self.state == TFTCPConnectionClosed)
-        return;
+        return ERR_OK;
 
     self.state = TFTCPConnectionClosing;
     [TFTunForgeLog warn:@"TCP connection aborted"];
 
+    // Only tcp_abort consumes the PCB here. Termination alone is not ERR_ABRT.
+    err_t result = ERR_OK;
     if (self.pcb) {
         [self clearCallbackLocked];
 
         struct tcp_pcb *pcb = self.pcb;
         self.pcb = NULL;
         tcp_abort(pcb);
+        result = ERR_ABRT;
     }
 
     [self terminateLocked:reason];
+    return result;
 }
 
 // Peer FIN observed (from app side, always): this is an event notification only,
@@ -638,8 +643,7 @@ static err_t tftcp_connection_process_app_recv(TFTCPConnection *conn,
         if (p)
             pbuf_free(p);
         [TFTunForgeLog warn:[NSString stringWithFormat:@"tcp_recv err=%d", (int)err]];
-        [conn abortLocked:TFTCPConnectionTerminationReasonAbort];
-        return ERR_OK;
+        return [conn abortLocked:TFTCPConnectionTerminationReasonAbort];
     }
 
     if (p == NULL) {
@@ -803,8 +807,9 @@ static err_t tf_tcp_poll(void *arg, struct tcp_pcb *pcb) {
             tcp_poll(pcb, NULL, 0);
             tcp_err(pcb, NULL);
             tcp_abort(pcb);
+            return ERR_ABRT;
         }
-        return ERR_ABRT;
+        return ERR_OK;
     }
     if (!conn.alive || conn.pcb != pcb)
         return ERR_OK;
@@ -813,8 +818,7 @@ static err_t tf_tcp_poll(void *arg, struct tcp_pcb *pcb) {
         u32_t elapsed = sys_now() - conn.newStateStartMs;
         if (elapsed >= kTCPNewStateRejectTimeoutMs) {
             [TFTunForgeLog warn:@"TCP New-state reject timeout"];
-            [conn abortLocked:TFTCPConnectionTerminationReasonAbort];
-            return ERR_OK;
+            return [conn abortLocked:TFTCPConnectionTerminationReasonAbort];
         }
     }
 
@@ -823,7 +827,7 @@ static err_t tf_tcp_poll(void *arg, struct tcp_pcb *pcb) {
 
     // Close retry (only if user requested graceful close and lwIP deferred it)
     if (conn.pendingClose) {
-        [conn tryGracefulCloseLocked];
+        return [conn tryGracefulCloseLocked];
     }
 
     return ERR_OK;
