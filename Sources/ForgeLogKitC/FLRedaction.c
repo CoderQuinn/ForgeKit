@@ -393,16 +393,33 @@ static int FLCanSplitSingleQuotedURL(
 
     int seenCoveredAt = 0;
     int hasColon = 0;
+    size_t lastCoveredAt = range.start;
     for (size_t i = range.start; i < end; i++) {
         if (input[i] == '@') {
             seenCoveredAt = 1;
-            break;
-        }
-        if (input[i] == ':') {
+            lastCoveredAt = i;
+        } else if (input[i] == ':' && !seenCoveredAt) {
             hasColon = 1;
         }
     }
-    int hasOpenPassword = hasColon && !seenCoveredAt;
+    int hasInvalidHostColon = 0;
+    if (seenCoveredAt) {
+        for (size_t i = lastCoveredAt + 1; i < end; i++) {
+            if (input[i] != ':') continue;
+            if (i == lastCoveredAt + 1 || i + 1 >= end) {
+                hasInvalidHostColon = 1;
+                break;
+            }
+            for (size_t j = i + 1; j < end; j++) {
+                if (!isdigit((unsigned char)input[j])) {
+                    hasInvalidHostColon = 1;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    int hasOpenPassword = (hasColon && !seenCoveredAt) || hasInvalidHostColon;
     if (hasOpenPassword && (brokeAtField || inURLTail)) return 0;
 
     size_t limit = stop > range.lastAt ? stop : range.lastAt + 1;
@@ -426,6 +443,14 @@ static int FLCanSplitSingleQuotedURL(
                         break;
                     }
                 }
+                if (actualEnd <= range.lastAt) {
+                    for (size_t j = i; j < actualEnd; j++) {
+                        if (input[j] == ':') {
+                            hasOpenPassword = 1;
+                            break;
+                        }
+                    }
+                }
                 if (!atBoundary) {
                     if (hasAt || hasOpenPassword ||
                         (i < stop && seenCoveredAt &&
@@ -433,6 +458,9 @@ static int FLCanSplitSingleQuotedURL(
                         return 0;
                     }
                 } else {
+                    if (hasOpenPassword && (brokeAtField || inURLTail)) {
+                        return 0;
+                    }
                     if (hasAt) seenCoveredAt = 1;
                     if (quote) afterQuotedField = actualEnd;
                     if (actualEnd >= limit) return seenCoveredAt;
@@ -442,6 +470,9 @@ static int FLCanSplitSingleQuotedURL(
             }
         }
 
+        if (i < range.lastAt && input[i] == ':') {
+            hasOpenPassword = 1;
+        }
         if (FLIsValueDelimiter(input[i])) continue;
         if (hasOpenPassword ||
             (i < stop && seenCoveredAt && (brokeAtField || inURLTail))) {
