@@ -297,5 +297,130 @@
       "CANARY-NUL-PREFIX",
       "CANARY-NUL-TAIL"
     ]
+  },
+  {
+    "id": "quoted-url-interleaved-fields",
+    "input": "proxy_url='https://h';ok=1;pwd=a@b;token='CANARY'",
+    "expected": "proxy_url='<redacted>';ok=1;pwd=<redacted>;token='<redacted>'",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-before-pwd",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY'",
+    "expected": "proxy_url='<redacted>'",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-mixed-fields",
+    "input": "proxy_url='https://h',ok='yes','pwd':'LEFT@MID@RIGHT',n=2&token='A;B-CANARY',ready=true",
+    "expected": "proxy_url='<redacted>',ok='yes','pwd':'<redacted>',n=2&token='<redacted>',ready=true",
+    "canaries": [
+      "LEFT",
+      "MID",
+      "RIGHT",
+      "B-CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-after-multiple-ats",
+    "input": "token='https://u@h';ok=1;pwd=A@B@C;'secret'='CANARY;TAIL';ready=true",
+    "expected": "token='<redacted>';ok=1;pwd=<redacted>;'secret'='<redacted>';ready=true",
+    "canaries": [
+      "A@B",
+      "CANARY",
+      "TAIL"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-interleaved",
+    "input": "proxy_url='https://u:p';ok=1;pwd=LEFT@MID@h/p;CANARY',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "LEFT",
+      "MID",
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-quoted-key",
+    "input": "proxy_url='https://u:p','pwd'='LEFT@h/p';CANARY',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "LEFT",
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-assignment",
+    "input": "proxy_url='https://u:p'&pwd=x@h/p&ok=CANARY';token='TAIL'",
+    "expected": "proxy_url='<redacted>';token='<redacted>'",
+    "canaries": [
+      "CANARY",
+      "TAIL"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-escaped",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;left\\'CANARY',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-flag-before-secret",
+    "input": "proxy_url='https://h';pwd=a@b;verbose;token='CANARY'",
+    "expected": "proxy_url='<redacted>';pwd=<redacted>;verbose;token='<redacted>'",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-escaped-neighbor",
+    "input": "proxy_url='https://h';ok=1;pwd='A\\'B@C@D';mode='fast';token='CANARY'",
+    "expected": "proxy_url='<redacted>';ok=1;pwd='<redacted>';mode='fast';token='<redacted>'",
+    "canaries": [
+      "CANARY",
+      "B@C"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-before-plain",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;ok='normal';CANARY',ready=true",
+    "expected": "proxy_url='<redacted>',ready=true",
+    "canaries": [
+      "CANARY",
+      "normal"
+    ]
+  },
+  {
+    "id": "quoted-url-empty-and-bare-fields",
+    "input": "proxy_url='https://h';flag;;pwd=a@b@c;;'trace';&'token':'CANARY';ok=1",
+    "expected": "proxy_url='<redacted>';flag;;pwd=<redacted>;;'trace';&'token':'<redacted>';ok=1",
+    "canaries": [
+      "CANARY",
+      "a@b"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-unclosed-userinfo",
+    "input": "proxy_url='https://u:p';CANARY@h/p",
+    "expected": "proxy_url='<redacted>",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-apostrophe-bare-tail",
+    "input": "proxy_url='https://u:p';flag;;pwd=a@b@h/p;trace;CANARY';token='TAIL'",
+    "expected": "proxy_url='<redacted>';token='<redacted>'",
+    "canaries": [
+      "CANARY",
+      "TAIL"
+    ]
   }
 ]

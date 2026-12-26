@@ -277,6 +277,58 @@ static size_t FLAdjacentFieldBoundary(
     return range.lastAt;
 }
 
+// An apostrophe in userinfo may also close a log field. Try the latter
+// interpretation through the adjacent assignments, including ordinary keys.
+// Quotes belonging to those keys and values cannot close the outer URL.
+// A remaining apostrophe after '@' instead belongs to the enclosing field.
+static size_t FLSingleQuotedURLEnd(
+    const char *input, size_t length, size_t end, size_t lastAt
+) {
+    size_t cursor = end + 1;
+    // Without a later closing quote, only split if another sensitive
+    // field will actually redact the final '@' and its surrounding value.
+    FLUserinfoRange tail = { cursor, lastAt };
+    size_t coveredEnd;
+    int canSplit = FLIsValueDelimiter(input[cursor]) &&
+        FLAdjacentFieldBoundary(input, length, tail, &coveredEnd) < lastAt;
+    while (cursor < length) {
+        char ch = input[cursor];
+        if (ch == '\r' || ch == '\n') break;
+        if (ch == '\\' && cursor + 1 < length) {
+            cursor += 2;
+            continue;
+        }
+        if (ch != '\'' && ch != '"') {
+            cursor++;
+            continue;
+        }
+
+        // Bare flags, empty fields and arbitrary separators don't end the
+        // search. Classify each quote locally instead of requiring a chain
+        // of assignments up to the final '@'.
+        size_t before = cursor;
+        while (before > end + 1 && isblank((unsigned char)input[before - 1])) before--;
+        int value = input[before - 1] == '=' || input[before - 1] == ':';
+        if (value || ch == '"' || !FLIsNameCharacter(input[cursor - 1])) {
+            size_t close = FLFieldValueEnd(input, length, cursor + 1, ch, FL_REDACT_TOKEN_VALUE);
+            if (close == length && (value || ch == '"')) return length;
+            size_t after = close < length ? close + 1 : length;
+            while (after < length && isblank((unsigned char)input[after])) after++;
+            int key = after < length && (input[after] == '=' || input[after] == ':');
+            int paired = close < length &&
+                (close + 1 == length || FLIsValueDelimiter(input[close + 1]));
+            if (value || ch == '"' || key || paired) {
+                cursor = close < length ? close + 1 : length;
+                continue;
+            }
+        }
+        if (cursor > lastAt && (cursor + 1 == length ||
+            FLIsValueDelimiter(input[cursor + 1]))) return cursor;
+        cursor++;
+    }
+    return canSplit ? end : cursor;
+}
+
 // Field syntax establishes a minimum extent. URL parsing may extend it but
 // must never expose bytes already covered by the enclosing field.
 static size_t FLExtendFieldForURL(
@@ -291,14 +343,7 @@ static size_t FLExtendFieldForURL(
 
     if (quote) {
         if (end > range.lastAt) return end;
-        // A single quote is legal in userinfo, but it can also close a
-        // quoted URL immediately before a separate sensitive field.
-        range.start = end + 1;
-        size_t coveredEnd;
-        if (range.start < range.lastAt &&
-            FLAdjacentFieldBoundary(input, length, range, &coveredEnd) == range.start &&
-            FLIsValueDelimiter(input[range.start])) return end;
-        return FLFieldValueEnd(input, length, range.lastAt, quote, FL_REDACT_TOKEN_VALUE);
+        return FLSingleQuotedURLEnd(input, length, end, range.lastAt);
     }
 
     size_t tokenEnd = FLFieldValueEnd(input, length, range.lastAt, 0, FL_REDACT_TOKEN_VALUE);
