@@ -294,6 +294,70 @@ static uint32_t TFIPAddr(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
     }];
 }
 
+- (void)testPeerAckReportsOnlyNewBytesBeforeReadEOF {
+    XCTestExpectation *accepted = [self expectationWithDescription:@"accepted"];
+    XCTestExpectation *eof = [self expectationWithDescription:@"peer FIN"];
+    const uint16_t peerPort = 45444;
+    const uint32_t peerISN = 6000;
+    __block TFTCPConnection *connection = nil;
+    [self driveHandshakeFromPeerPort:peerPort
+                             peerISN:peerISN
+                     expectingAccept:^(TFTCPConnection *conn, TFTCPAcceptHandler handler) {
+                         connection = conn;
+                         handler(YES);
+                     }
+                         expectation:accepted];
+    [self waitForExpectations:@[ accepted ] timeout:3];
+    if (!connection) return;
+
+    NSData *payload = [@"pong" dataUsingEncoding:NSUTF8StringEncoding];
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        __block NSUInteger acknowledgments = 0;
+        connection.onSentBytes = ^(TFTCPConnection *conn, NSUInteger bytes) {
+            XCTAssertFalse(TFIsOnQueue(TFGetPacketsQueueKey()));
+            XCTAssertFalse(TFIsOnQueue(TFGetConnectionsQueueKey()));
+            XCTAssertEqual(bytes, payload.length);
+            acknowledgments++;
+        };
+        connection.onReadEOF = ^(TFTCPConnection *conn) {
+            // Both events use the same serial callback queue.
+            XCTAssertEqual(acknowledgments, 1UL);
+            [eof fulfill];
+        };
+        [connection markActive];
+        [self.outboundPackets removeAllObjects];
+        TFTCPWriteResult result = [connection writeData:payload];
+        XCTAssertEqual(result.status, TFTCPWriteOK);
+        XCTAssertEqual(result.written, payload.length);
+
+        // Derive the peer's ACK from the actual outbound segment, not the SYN-ACK.
+        NSData *segment = self.outboundPackets.lastObject;
+        uint16_t localPort = 0, destinationPort = 0;
+        uint32_t sequence = 0;
+        if (!segment || !TFIPPacketParseTCP(segment, NULL, NULL, &localPort, &destinationPort,
+                                            &sequence, NULL, NULL)) {
+            XCTFail(@"Expected outbound TCP data");
+            return;
+        }
+        XCTAssertEqual(destinationPort, peerPort);
+        XCTAssertEqualObjects([segment subdataWithRange:NSMakeRange(segment.length - payload.length,
+                                                                   payload.length)], payload);
+        const uint32_t peer = TFIPAddr(198, 18, 0, 2), local = TFIPAddr(198, 18, 0, 1);
+        const uint32_t ack = sequence + (uint32_t)payload.length;
+        TFIPStack *stack = [TFIPStack defaultStack];
+        [stack inputPacket:TFIPPacketMakeTCPSegment(peer, local, peerPort, localPort,
+                                                   peerISN + 1, ack, kTFIPTCPFlagACK, 65535)];
+        [stack inputPacket:TFIPPacketMakeTCPSegment(peer, local, peerPort, localPort,
+                                                   peerISN + 1, ack,
+                                                   kTFIPTCPFlagACK | kTFIPTCPFlagFIN, 65535)];
+    }];
+    [self waitForExpectations:@[ eof ] timeout:3];
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        XCTAssertTrue(connection.alive);
+        [connection abort];
+    }];
+}
+
 - (void)testInboundDisabled_realInputBoundsRefusedDataAndRetriesAfterEnable {
     XCTestExpectation *acceptExp = [self expectationWithDescription:@"accept"];
     XCTestExpectation *firstDeliveryExp = [self expectationWithDescription:@"first delivery"];

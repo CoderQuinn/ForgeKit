@@ -41,6 +41,98 @@
     }];
 }
 
+- (void)testEnabledBeforeActivation_retriesSameBufferAndDropsWhenNoReader {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn setInboundDeliveryEnabled:YES];
+        [conn acknowledgeDeliveredBytes:1];
+        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 1, PBUF_RAM);
+        XCTAssertNotEqual(p, NULL);
+        if (p) {
+            memset(p->payload, 'a', 1);
+            err_t status = TFTCPConnectionTestingDeliverInboundPbuf(conn, p);
+            XCTAssertEqual(status, ERR_MEM);
+            if (status == ERR_MEM) {
+                [conn markActive];
+                status = TFTCPConnectionTestingDeliverInboundPbuf(conn, p);
+                XCTAssertEqual(status, ERR_OK);
+                if (status != ERR_OK) pbuf_free(p);
+            }
+        }
+        XCTAssertEqual(TFTCPConnectionTestingInflightAckBytes(conn), 0ULL);
+        struct pbuf *empty = pbuf_alloc(PBUF_TRANSPORT, 0, PBUF_RAM);
+        XCTAssertNotEqual(empty, NULL);
+        if (empty) {
+            err_t status = TFTCPConnectionTestingDeliverInboundPbuf(conn, empty);
+            XCTAssertEqual(status, ERR_OK);
+            if (status != ERR_OK) pbuf_free(empty);
+        }
+        XCTAssertEqual(TFTCPConnectionTestingDeliverInboundPbuf(conn, NULL), ERR_OK);
+        XCTAssertEqual(TFTCPConnectionTestingDeliverInboundPbuf(conn, NULL), ERR_OK);
+        XCTAssertEqual([conn writeBytes:"x" length:1].status, TFTCPWriteOK);
+        [conn abort];
+    }];
+}
+
+- (void)testAbortFromActivation_discardsQueuedEventsAndReleasesReceiveBuffer {
+    XCTestExpectation *terminated = [self expectationWithDescription:@"abort after activation"];
+    __block struct pbuf *held = NULL;
+    __block TFTCPConnection *connection = nil;
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        connection = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        connection.onActivated = ^(TFTCPConnection *conn) {
+            // This first callback waits for the packet batch to finish. Its abort
+            // completes before the next callback on the connection's serial queue.
+            [TFGlobalScheduler.shared packetsPerformSync:^{ [conn abort]; }];
+        };
+        connection.onWritableChanged = ^(TFTCPConnection *conn, BOOL writable) {
+            XCTFail(@"Stale writable event");
+        };
+        connection.onReadEOF = ^(TFTCPConnection *conn) { XCTFail(@"Stale EOF"); };
+        connection.onReadable = ^(TFTCPConnection *conn, NSData *data) { XCTFail(@"Stale data"); };
+        connection.onTerminated = ^(TFTCPConnection *conn, TFTCPConnectionTerminationReason reason) {
+            XCTAssertEqual(reason, TFTCPConnectionTerminationReasonAbort);
+            [terminated fulfill];
+        };
+        [connection markActive];
+        [connection setInboundDeliveryEnabled:YES];
+        XCTAssertEqual([connection writeBytes:"x" length:1].status, TFTCPWriteOK);
+        for (int i = 0; i < 2; i++) {
+            struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 1, PBUF_RAM);
+            XCTAssertNotEqual(p, NULL);
+            if (!p) break;
+            memset(p->payload, 'x', 1);
+            if (i == 1) {
+                connection.onReadableBytes = ^(TFTCPConnection *conn, const TFBytesSlice *slices,
+                                               NSUInteger count, NSUInteger length,
+                                               TFTCPReceiveGateCompletion completion) {
+                    completion();
+                    XCTFail(@"Stale slices");
+                };
+                pbuf_ref(p); // Hold one independent reference through the cleanup hop.
+                held = p;
+            }
+            err_t status = TFTCPConnectionTestingDeliverInboundPbuf(connection, p);
+            XCTAssertEqual(status, ERR_OK);
+            if (status != ERR_OK) pbuf_free(p);
+        }
+        XCTAssertEqual(TFTCPConnectionTestingInflightAckBytes(connection), 1ULL);
+        XCTAssertEqual(TFTCPConnectionTestingDeliverInboundPbuf(connection, NULL), ERR_OK);
+    }];
+    [self waitForExpectations:@[ terminated ] timeout:3];
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        XCTAssertFalse(connection.alive);
+        [connection abort];
+        if (held) XCTAssertEqual(pbuf_free(held), 1);
+    }];
+}
+
 - (void)testOnReadable_compatibility_deliversPayload {
     XCTestExpectation *exp = [self expectationWithDescription:@"onReadable"];
     __block TFTCPConnection *connRef = nil;

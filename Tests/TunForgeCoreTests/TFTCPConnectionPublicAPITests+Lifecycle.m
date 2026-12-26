@@ -3,6 +3,7 @@
 //  TunForgeCoreTests — lifecycle, activation, termination
 //
 
+#import "lwip/tcp.h"
 #import "TFTCPConnectionPublicAPITests.h"
 #import "TunForgeCore.h"
 #import "TFTCPConnectionTestingAPI.h"
@@ -111,6 +112,62 @@
 
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqual(terminationCount, 1);
+}
+
+- (void)testLwIPDestroysActivePCB_beforeReportingAbort {
+    XCTestExpectation *terminated = [self expectationWithDescription:@"destroyed once"];
+    terminated.assertForOverFulfill = YES;
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn markActive];
+        conn.onTerminated = ^(TFTCPConnection *c, TFTCPConnectionTerminationReason reason) {
+            XCTAssertEqual(reason, TFTCPConnectionTerminationReasonDestroyed);
+            [terminated fulfill];
+        };
+
+        // lwIP releases the ext-arg before invoking tcp_err. Keep the wrapper alive
+        // across both callbacks and never use the PCB after tcp_abort.
+        tcp_abort(pcb);
+        XCTAssertFalse(conn.alive);
+        XCTAssertFalse(TFTCPConnectionTestingHasPCB(conn));
+        [conn markActive];
+        [conn acknowledgeDeliveredBytes:1];
+        [conn gracefulClose];
+        [conn abort];
+        XCTAssertEqual([conn writeBytes:"x" length:1].status, TFTCPWriteClosed);
+    }];
+    [self waitForExpectations:@[ terminated ] timeout:3];
+}
+
+- (void)testPollReclaimsOrphanAfterActiveHostDropsConnection {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        __weak TFTCPConnection *host;
+        @autoreleasepool {
+            TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+            host = conn;
+            [conn markActive];
+        }
+        XCTAssertNil(host);
+        if (host) {
+            [host abort];
+            return;
+        }
+        // The PCB still owns the weak bridge. Its registered poll must reclaim
+        // the orphan and tell lwIP that the PCB is no longer safe to touch.
+        if (!pcb->poll) {
+            tcp_abort(pcb);
+            XCTFail(@"Missing orphan cleanup callback");
+            return;
+        }
+        err_t result = pcb->poll(pcb->callback_arg, pcb);
+        XCTAssertEqual(result, ERR_ABRT);
+    }];
 }
 
 - (void)testOnActivated_firesOnceAfterMarkActive {

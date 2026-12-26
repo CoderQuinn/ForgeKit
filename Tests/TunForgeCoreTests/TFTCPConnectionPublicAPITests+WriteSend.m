@@ -3,6 +3,7 @@
 //  TunForgeCoreTests — writeBytes / writeData / shutdownWrite / writable hint
 //
 
+#import "lwip/tcp.h"
 #import "TFTCPConnectionPublicAPITests.h"
 #import "TunForgeCore.h"
 #import "TFTCPConnectionTestingAPI.h"
@@ -50,6 +51,50 @@
     }];
 }
 
+- (void)testUnacknowledgedWrites_applyBackpressureWithoutAborting {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn markActive];
+        NSData *chunk = [NSMutableData dataWithLength:16384];
+        TFTCPWriteResult result = [conn writeData:chunk];
+        XCTAssertEqual(result.status, TFTCPWriteOK);
+        XCTAssertTrue(conn.writable);
+
+        // No peer ACKs. Either the byte budget or lwIP's segment queue will fill.
+        for (NSUInteger i = 0; i < TCP_SND_BUF / chunk.length && result.status == TFTCPWriteOK; i++) {
+            XCTAssertEqual(result.written, chunk.length);
+            result = [conn writeData:chunk];
+        }
+        XCTAssertEqual(result.status, TFTCPWriteWouldBlock);
+        XCTAssertEqual(result.written, 0UL);
+        XCTAssertFalse(conn.writable);
+        XCTAssertTrue(conn.alive);
+        [conn abort];
+    }];
+}
+
+- (void)testTransportAlreadyShutDown_fatalWriteDetachesPCB {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn markActive];
+        // A TX-only shutdown keeps the PCB alive but tcp_write now returns ERR_CONN.
+        XCTAssertEqual(tcp_shutdown(pcb, 0, 1), ERR_OK);
+        TFTCPWriteResult result = [conn writeBytes:"x" length:1];
+        XCTAssertEqual(result.status, TFTCPWriteError);
+        XCTAssertEqual(result.written, 0UL);
+        XCTAssertFalse(conn.alive);
+        XCTAssertFalse(TFTCPConnectionTestingHasPCB(conn));
+        XCTAssertEqual([conn writeBytes:"x" length:1].status, TFTCPWriteClosed);
+        [conn abort];
+    }];
+}
+
 - (void)testShutdownWrite_thenWriteReturnsClosed {
     [TFGlobalScheduler.shared packetsPerformSync:^{
         struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
@@ -57,6 +102,8 @@
         TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
         [conn markActive];
         [conn shutdownWrite];
+        [conn shutdownWrite];
+        XCTAssertTrue(conn.alive);
         const char b[] = "nope";
         TFTCPWriteResult r = [conn writeBytes:b length:4];
         XCTAssertEqual(r.status, TFTCPWriteClosed);

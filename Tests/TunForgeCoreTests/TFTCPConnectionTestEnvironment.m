@@ -16,6 +16,7 @@
         [[TFGlobalScheduler shared] configureWithPacketsQueue:pq connectionsQueue:cq];
 
         [TFGlobalScheduler.shared packetsPerformSync:^{
+            [TFTunForgeLog initializeLogging];
             (void)[TFIPStack defaultStack];
             [[TFIPStack defaultStack] start];
         }];

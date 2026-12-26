@@ -8,6 +8,8 @@
 #import "TunForgeCore.h"
 #import "TFQueueHelpers.h"
 #import "TFTCPConnectionTestEnvironment.h"
+#import "lwip/sys.h"
+#import "tf_lwip_log.h"
 
 @interface TFGlobalSchedulerTests : XCTestCase
 @end
@@ -37,6 +39,59 @@
         onQueueInside = TFIsOnQueue(TFGetConnectionsQueueKey());
     }];
     XCTAssertTrue(onQueueInside, @"connections key must be bound to connectionsQueue");
+}
+
+- (void)testConnectionsAsync_serializesAndReentersOnlyItsOwnQueue {
+    TFGlobalScheduler *scheduler = TFGlobalScheduler.shared;
+    __block NSInteger step = 0;
+    [scheduler connectionsPerformAsync:^{
+        TFAssertOnQueue(TFGetConnectionsQueueKey(), __func__, __FILE__, __LINE__);
+        XCTAssertTrue(TFIsOnQueue(TFGetConnectionsQueueKey()));
+        XCTAssertFalse(TFIsOnQueue(TFGetPacketsQueueKey()));
+        [scheduler connectionsPerformAsync:^{ step++; }];
+        XCTAssertEqual(step, 1);
+        step++;
+    }];
+    [scheduler connectionsPerformSync:^{ XCTAssertEqual(step, 2); }];
+}
+
+- (void)testLwIPJiffiesUseThePacketClock {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        TFAssertOnQueue(TFGetPacketsQueueKey(), __func__, __FILE__, __LINE__);
+        u32_t before = sys_now();
+        u32_t ticks = sys_jiffies();
+        // Unsigned differences also work across the millisecond counter wrap.
+        XCTAssertLessThanOrEqual(ticks - before, sys_now() - before);
+    }];
+}
+
+- (void)testLogging_coreAndLwIPLevelsAreIndependentAcrossInitialization {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        TFTunForgeLogLevel coreLevel = [TFTunForgeLog level];
+        tf_lwip_log_level_t lwipLevel = tf_log_get_level();
+        @try {
+            [TFTunForgeLog setLevel:TFTunForgeLogLevelDebug];
+            tf_log_set_level(TF_LWIP_LOG_LEVEL_OFF);
+            [TFTunForgeLog initializeLogging];
+            XCTAssertEqual([TFTunForgeLog level], TFTunForgeLogLevelDebug);
+            XCTAssertEqual(tf_log_get_level(), TF_LWIP_LOG_LEVEL_OFF);
+            lwip_platform_log("suppressed while off");
+            [TFTunForgeLog debug:@"packet"];
+            [TFTunForgeLog info:@"connected"];
+            [TFTunForgeLog warn:@"delayed"];
+            [TFTunForgeLog error:@"disconnected"];
+
+            [TFTunForgeLog setLevel:TFTunForgeLogLevelOff];
+            [TFTunForgeLog error:@"suppressed while off"];
+            tf_log_set_level(TF_LWIP_LOG_LEVEL_INFO);
+            lwip_platform_log("packet %s, %u bytes", "ACK", 40u);
+            XCTAssertEqual([TFTunForgeLog level], TFTunForgeLogLevelOff);
+            XCTAssertEqual(tf_log_get_level(), TF_LWIP_LOG_LEVEL_INFO);
+        } @finally {
+            tf_log_set_level(lwipLevel);
+            [TFTunForgeLog setLevel:coreLevel];
+        }
+    }];
 }
 
 - (void)testNestedPacketsPerformSync_doesNotDeadlock {

@@ -124,7 +124,8 @@ err_t TFTCPConnectionTestingTriggerError(TFTCPConnection *conn, err_t lwerr) {
 
 #if LWIP_TCP_PCB_NUM_EXT_ARGS
     retainedExtArg = tcp_ext_arg_get(pcb, TUNFORGE_TCP_EXTARG_ID);
-    tcp_ext_arg_set_callbacks(pcb, TUNFORGE_TCP_EXTARG_ID, NULL);
+    // lwIP requires a non-null callback table. Transfer just the retained argument
+    // so the destroy hook sees no owner and the error callback can still use it.
     tcp_ext_arg_set(pcb, TUNFORGE_TCP_EXTARG_ID, NULL);
 #endif
 

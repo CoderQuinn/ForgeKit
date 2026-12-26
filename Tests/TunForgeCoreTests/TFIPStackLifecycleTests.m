@@ -115,6 +115,42 @@ static uint32_t TFIPLifeAddr(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
     }];
 }
 
+- (void)testDoubleStop_rejectsInputUntilRestartThenResumesOutput {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        TFIPStack *stack = [TFIPStack defaultStack];
+        TunForgeLwIPRuntime *runtime = [TunForgeLwIPRuntime defaultRuntime];
+        // A stray ACK provokes a reset without creating a half-open connection.
+        NSData *ack = TFIPPacketMakeTCPSegment(TFIPLifeAddr(198, 18, 0, 2),
+                                                TFIPLifeAddr(198, 18, 0, 1),
+                                                45112, 443, 2001, 3001, kTFIPTCPFlagACK, 65535);
+        [stack stop];
+        [stack stop];
+        XCTAssertFalse(runtime.running);
+        XCTAssertEqual(TFIPStackTestingListenPort(), 0);
+        [self.outboundPackets removeAllObjects];
+        [stack inputPacket:ack];
+        XCTAssertEqual(self.outboundPackets.count, 0UL);
+
+        [stack start];
+        [stack start];
+        XCTAssertTrue(runtime.running);
+        XCTAssertGreaterThan(TFIPStackTestingListenPort(), 0);
+        [stack inputPacket:[NSData data]];
+        [stack inputPacket:[NSMutableData dataWithLength:(NSUInteger)UINT16_MAX + 1]];
+        XCTAssertEqual(self.outboundPackets.count, 0UL);
+        [stack inputPacket:ack];
+        XCTAssertEqual(self.outboundPackets.count, 1UL);
+        NSData *reset = self.outboundPackets.firstObject;
+        if (reset) {
+            uint16_t port = 0;
+            uint8_t flags = 0;
+            XCTAssertTrue(TFIPPacketParseTCP(reset, NULL, NULL, NULL, &port, NULL, NULL, &flags));
+            XCTAssertEqual(port, 45112);
+            XCTAssertNotEqual(flags & 0x04, 0);
+        }
+    }];
+}
+
 - (void)testStopThenStart_acceptPathStillWorks {
     XCTestExpectation *acceptExp = [self expectationWithDescription:@"acceptAfterRestart"];
     __block TFTCPConnection *connRef = nil;
