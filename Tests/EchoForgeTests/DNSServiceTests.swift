@@ -99,6 +99,23 @@ final class DNSServiceTests: DNSLoopbackTestCase {
         try checkForwarding(dnsQuery("txt.test", type: 16))
     }
 
+    func testForwardingTXTPayloadWithNonzeroStartIndex() throws {
+        let original = try dnsQuery("slice.test", type: 16, id: 0xbeef)
+        let slice = (Data([0xde, 0xad, 0x00, 0xff]) + original).dropFirst(4)
+        XCTAssertEqual(slice.startIndex, 4)
+        let pending = submit(slice)
+        let request = try peer.receive()
+        XCTAssertNotEqual(request.bytes.prefix(2), original.prefix(2))
+        XCTAssertEqual(request.bytes.dropFirst(2), original.dropFirst(2))
+        try peer.send(request.noAnswers, to: request)
+
+        var expected = original
+        expected[2] = 0x81
+        expected[3] = 0x80
+        XCTAssertEqual(try pending.wait(), expected)
+        XCTAssertEqual(slice, original)
+    }
+
     func testPolicyDecisionHandleLocally() throws {
         let query = try dnsQuery("local.test")
         let fast = try XCTUnwrap(DNSFastSniffer.sniffQuery(FBDataPacketBuffer(query)))

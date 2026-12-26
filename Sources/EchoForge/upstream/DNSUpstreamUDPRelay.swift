@@ -23,7 +23,7 @@ public struct Upstream: Sendable {
     }
 }
 
-private struct PendingQuery {
+private struct PendingQuery: Sendable {
     let originalID: UInt16
     let promise: EventLoopPromise<Data>
     let timeoutTask: Scheduled<Void>
@@ -31,27 +31,63 @@ private struct PendingQuery {
 
 /// UDP/53 DNS upstream relay with TXID rewrite.
 public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
+    typealias ChannelInitializer = @Sendable (Channel) -> EventLoopFuture<Void>
+    typealias Bind = @Sendable (@escaping ChannelInitializer) -> EventLoopFuture<Channel>
+
+    // One start future identifies a single bind, including across synchronous callback reentry.
+    private enum State: Sendable {
+        case idle
+        case binding(EventLoopPromise<Void>, Scheduled<Void>)
+        case ready(Channel, SocketAddress, EventLoopFuture<Void>)
+    }
+
     private let eventLoop: EventLoop
     private let upstream: Upstream
-    private var channel: Channel?
-    private var remoteAddress: SocketAddress?
+    private let bind: Bind
+    private var state: State = .idle
 
     private var nextID: UInt16 = 1
     private var pendingMap: [UInt16: PendingQuery] = [:]
     private let maxPending: Int = 4096
 
-    public init(eventLoop: EventLoop, upstream: Upstream) {
+    public convenience init(eventLoop: EventLoop, upstream: Upstream) {
+        self.init(eventLoop: eventLoop, upstream: upstream) { initialize in
+            DatagramBootstrap(group: eventLoop)
+                .channelInitializer(initialize)
+                .bind(host: "0.0.0.0", port: 0)
+        }
+    }
+
+    init(eventLoop: EventLoop, upstream: Upstream, bind: @escaping Bind) {
         self.eventLoop = eventLoop
         self.upstream = upstream
+        self.bind = bind
+    }
+
+    deinit {
+        // The last reference may be dropped off-loop. Only transfer the detached resources.
+        if case .idle = state { return }
+        let previous = state
+        let queries = pendingMap
+        if eventLoop.inEventLoop {
+            Self.close(previous, queries: queries)
+        } else {
+            eventLoop.execute { Self.close(previous, queries: queries) }
+        }
     }
 
     public func start() -> EventLoopFuture<Void> {
         eventLoop.assertInEventLoop()
 
-        if channel != nil {
-            EFLog.debug("upstream relay start: already started")
-            return eventLoop.makeSucceededVoidFuture()
+        switch state {
+        case .ready(_, _, let started):
+            return started
+        case .binding(let pending, _):
+            return pending.futureResult
+        case .idle:
+            break
         }
+        let remoteAddress: SocketAddress
         do {
             remoteAddress = try SocketAddress.makeAddressResolvingHost(
                 upstream.host,
@@ -62,22 +98,40 @@ public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
             return eventLoop.makeFailedFuture(error)
         }
 
-        let bootstrap = DatagramBootstrap(group: eventLoop)
-            .channelInitializer(makeChannelInitializer())
-        return bootstrap.bind(host: "0.0.0.0", port: 0).map { [weak self] ch in
-            guard let self else {
-                ch.close(promise: nil)
+        let start = eventLoop.makePromise(of: Void.self)
+        let timeout = eventLoop.scheduleTask(in: .seconds(3)) { [weak self] in
+            guard let self, case .binding(let active, _) = self.state,
+                active.futureResult === start.futureResult
+            else { return }
+            self.state = .idle
+            start.fail(DNSUpstreamError.timeout)
+        }
+        state = .binding(start, timeout)
+        bind(makeChannelInitializer()).whenComplete { [weak self] result in
+            guard let self, case .binding(let active, let timeout) = self.state,
+                active.futureResult === start.futureResult
+            else {
+                if case .success(let stale) = result { stale.close(promise: nil) }
                 return
             }
-            self.channel = ch
-            EFLog.info("upstream relay started -> \(self.upstream.host):\(self.upstream.port)")
+            timeout.cancel()
+            switch result {
+            case .success(let channel):
+                self.state = .ready(channel, remoteAddress, start.futureResult)
+                EFLog.info("upstream relay started -> \(self.upstream.host):\(self.upstream.port)")
+                start.succeed(())
+            case .failure(let error):
+                self.state = .idle
+                start.fail(error)
+            }
         }
+        return start.futureResult
     }
 
-    func makeChannelInitializer() -> @Sendable (Channel) -> EventLoopFuture<Void> {
+    func makeChannelInitializer() -> ChannelInitializer {
         // Neither the bootstrap nor the installed handler should keep the relay alive.
-        let receive: @Sendable (AddressedEnvelope<ByteBuffer>) -> Void = { [weak self] envelope in
-            self?.onRead(envelope)
+        let receive: UDPRelayInbound.Receive = { [weak self] channel, envelope in
+            self?.onRead(envelope, from: channel)
         }
         return { channel in
             channel.eventLoop.makeCompletedFuture {
@@ -89,19 +143,28 @@ public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
     public func stop() {
         eventLoop.assertInEventLoop()
 
-        if channel != nil {
-            EFLog.info("upstream relay stopping")
-        }
-        channel?.close(promise: nil)
-        channel = nil
-        remoteAddress = nil
+        // Completing a promise can synchronously start a new bind or query.
+        let previous = state
+        let queries = pendingMap
+        state = .idle
+        pendingMap = [:]
+        Self.close(previous, queries: queries)
+    }
 
-        for (_, pending) in pendingMap {
+    private static func close(_ previous: State, queries: [UInt16: PendingQuery]) {
+        switch previous {
+        case .idle:
+            break
+        case .binding(let start, let timeout):
+            timeout.cancel()
+            start.fail(DNSUpstreamError.stopped)
+        case .ready(let channel, _, _):
+            channel.close(promise: nil)
+        }
+        for pending in queries.values {
             pending.timeoutTask.cancel()
             pending.promise.fail(DNSUpstreamError.stopped)
         }
-
-        pendingMap.removeAll()
     }
 
     public func query(_ originalPayload: Data, timeout: TimeAmount = .seconds(3))
@@ -109,50 +172,47 @@ public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
     {
         eventLoop.assertInEventLoop()
 
-        guard originalPayload.count >= 12 else {
+        // A Data slice can start at any index. Read and rewrite relative to its readable bytes.
+        guard originalPayload.count >= 12,
+            let originalID = FBDataPacketBuffer(originalPayload).loadUInt16(at: 0)
+        else {
             EFLog.warn("upstream relay query: invalid payload size=\(originalPayload.count)")
             return eventLoop.makeFailedFuture(DNSUpstreamError.invalidPayload)
         }
 
-        if pendingMap.count >= maxPending {
-            EFLog.warn("upstream relay query: pending full count=\(pendingMap.count)")
-            return eventLoop.makeFailedFuture(DNSUpstreamError.notReady)
-        }
-
-        return start().flatMap { [weak self, eventLoop = self.eventLoop] in
-            guard let self = self else {
-                return eventLoop.makeFailedFuture(DNSUpstreamError.internalError)
+        let started = start()
+        return started.flatMap { [weak self, weak started, eventLoop = self.eventLoop] in
+            guard let self, case .ready(let ch, let remoteAddress, let active) = self.state,
+                active === started
+            else {
+                return eventLoop.makeFailedFuture(DNSUpstreamError.stopped)
             }
-            guard let ch = self.channel, let remoteAddress = self.remoteAddress else {
-                EFLog.warn("upstream relay query: not ready")
+            if self.pendingMap.count >= self.maxPending {
+                EFLog.warn("upstream relay query: pending full count=\(self.pendingMap.count)")
                 return self.eventLoop.makeFailedFuture(DNSUpstreamError.notReady)
             }
 
             let promise = self.eventLoop.makePromise(of: Data.self)
-            let originalID = (UInt16(originalPayload[0]) << 8) | UInt16(originalPayload[1])
-            let rewrittedID = self.allocateID()
-
-            var payload = originalPayload
-            payload[0] = UInt8(rewrittedID >> 8)
-            payload[1] = UInt8(rewrittedID & 0xFF)
+            let rewrittenID = self.allocateID()
 
             let task = self.eventLoop.scheduleTask(in: timeout) { [weak self] in
                 guard let self else { return }
                 self.eventLoop.assertInEventLoop()
 
-                if let pending = self.pendingMap.removeValue(forKey: rewrittedID) {
-                    EFLog.warn("upstream relay timeout id=\(rewrittedID)")
+                if let pending = self.pendingMap.removeValue(forKey: rewrittenID) {
+                    EFLog.warn("upstream relay timeout id=\(rewrittenID)")
                     pending.promise.fail(DNSUpstreamError.timeout)
                 }
             }
-            self.pendingMap[rewrittedID] = PendingQuery(
+            self.pendingMap[rewrittenID] = PendingQuery(
                 originalID: originalID,
                 promise: promise,
                 timeoutTask: task
             )
 
-            var buf = ByteBufferAllocator().buffer(capacity: payload.count)
-            buf.writeBytes(payload)
+            var buf = ch.allocator.buffer(capacity: originalPayload.count)
+            buf.writeInteger(rewrittenID)
+            buf.writeBytes(originalPayload.dropFirst(2))
 
             ch.writeAndFlush(
                 AddressedEnvelope(remoteAddress: remoteAddress, data: buf),
@@ -178,53 +238,46 @@ public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
         return UInt16.random(in: 1...UInt16.max)
     }
 
-    private func onRead(_ envelope: AddressedEnvelope<ByteBuffer>) {
+    private func onRead(_ envelope: AddressedEnvelope<ByteBuffer>, from source: Channel) {
         eventLoop.assertInEventLoop()
 
-        guard channel != nil else { return }
+        guard case .ready(let channel, let expectedRemote, _) = state, source === channel else { return }
 
         // Security: Validate that the datagram is from the configured upstream server
         // to prevent DNS spoofing attacks from unauthorized sources
-        guard let expectedRemote = remoteAddress,
-            envelope.remoteAddress == expectedRemote
-        else {
+        guard envelope.remoteAddress == expectedRemote else {
             EFLog.warn("upstream relay dropped packet from unexpected remote")
             return
         }
 
         var buf = envelope.data
-        guard let bytes = buf.readBytes(length: buf.readableBytes),
-            bytes.count >= 2
-        else {
+        guard let rewrittenID = buf.getInteger(at: buf.readerIndex, as: UInt16.self) else {
             EFLog.debug("upstream relay dropped empty response")
             return
         }
-        var data = Data(bytes)
-
-        let rewrittenID = (UInt16(data[0]) << 8) | UInt16(data[1])
         guard let pending = pendingMap.removeValue(forKey: rewrittenID) else {
             EFLog.debug("upstream relay response unmatched id=\(rewrittenID)")
             return
         }
 
         // restore original txid
-        data[0] = UInt8(pending.originalID >> 8)
-        data[1] = UInt8(pending.originalID & 0xFF)
+        buf.setInteger(pending.originalID, at: buf.readerIndex)
         pending.timeoutTask.cancel()
 
-        pending.promise.succeed(data)
+        pending.promise.succeed(Data(buf.readableBytesView))
     }
 }
 
 private final class UDPRelayInbound: ChannelInboundHandler {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
+    typealias Receive = @Sendable (Channel, InboundIn) -> Void
 
-    private let onRead: @Sendable (AddressedEnvelope<ByteBuffer>) -> Void
-    init(_ onRead: @escaping @Sendable (AddressedEnvelope<ByteBuffer>) -> Void) {
+    private let onRead: Receive
+    init(_ onRead: @escaping Receive) {
         self.onRead = onRead
     }
 
-    func channelRead(context _: ChannelHandlerContext, data: NIOAny) {
-        onRead(unwrapInboundIn(data))
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        onRead(context.channel, unwrapInboundIn(data))
     }
 }
