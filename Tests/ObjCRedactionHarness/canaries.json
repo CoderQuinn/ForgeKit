@@ -503,5 +503,59 @@
       "a@b",
       "c@d"
     ]
+  },
+  {
+    "id": "quoted-url-query-cookie-minimal",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY?cookie=x'",
+    "expected": "proxy_url='<redacted>'",
+    "canaries": [
+      "CANARY"
+    ]
+  },
+  {
+    "id": "quoted-url-query-fragment-and-path-line-keys",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY-A?id=1&set-cookie=x@y',ready=true\nproxy_url='https://u:p';pwd=x@h/p;CANARY-B#authorization=x;foo'\nproxy_url='https://u:p';pwd=x@h/p;CANARY-C/proxy-authorization=x&ready=true'\nproxy_url='https://u:p';pwd=x@h?id=1&x-api-key=x@y#cookie=x;foo',ok=1\nproxy_url='https://u:p';pwd=x@h/p;CANARY-D?'cookie'=x&\"set-cookie\":y'",
+    "expected": "proxy_url='<redacted>',ready=true\nproxy_url='<redacted>'\nproxy_url='<redacted>'\nproxy_url='<redacted>',ok=1\nproxy_url='<redacted>'",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "x@y",
+      "x;foo"
+    ]
+  },
+  {
+    "id": "quoted-url-semicolon-ambiguous-line-headers",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY-A;cookie=x;foo'\nproxy_url='https://u:p';pwd=x@h/p;CANARY-B;set-cookie=x&ready=true';sid=CANARY-C\nproxy_url='https://u:p';pwd=x@h/p;CANARY-D;authorization=x@y'\nproxy_url='https://u:p';pwd=x@h;CANARY-E;proxy-authorization=x@y'\ntoken='https://u@h';CANARY-F;x-api-key=x@y';tail=CANARY-G",
+    "expected": "proxy_url='<redacted>;cookie=<redacted>\nproxy_url='<redacted>;set-cookie=<redacted>\nproxy_url='<redacted>;authorization=<redacted>\nproxy_url='<redacted>;proxy-authorization=<redacted>\ntoken='<redacted>;x-api-key=<redacted>",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "CANARY-E",
+      "CANARY-F",
+      "CANARY-G",
+      "x@y",
+      "x;foo"
+    ]
+  },
+  {
+    "id": "quoted-url-path-prefix-before-adjacent-sensitive-fields",
+    "input": "proxy_url='https://u:p';pwd=x@h/p;CANARY-A?token=x;foo'&secret='CANARY-B'\nproxy_url='https://u:p';pwd=x@h/p;CANARY-C;token='x'\nproxy_url='https://u:p';pwd=x@h/p;CANARY-D;secret: CANARY-E\nproxy_url='https://u:p';pwd=x@h/p;CANARY-F?pwd='a CANARY-G'\nproxy_url='https://u:p';pwd=x@h/p;CANARY-H Cookie: a=b'; sid=CANARY-I\nproxy_url='https://u:p';CANARY-J!cookie=y@h/p'",
+    "expected": "proxy_url='<redacted>'&secret='<redacted>'\nproxy_url='<redacted>\nproxy_url='<redacted>;secret: <redacted>\nproxy_url='<redacted>pwd='<redacted>'\nproxy_url='<redacted> Cookie: <redacted>\nproxy_url='<redacted>'",
+    "canaries": [
+      "CANARY-A",
+      "CANARY-B",
+      "CANARY-C",
+      "CANARY-D",
+      "CANARY-E",
+      "CANARY-F",
+      "CANARY-G",
+      "CANARY-H",
+      "CANARY-I",
+      "CANARY-J"
+    ]
   }
 ]
