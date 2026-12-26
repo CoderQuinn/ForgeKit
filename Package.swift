@@ -17,10 +17,12 @@ var forgeKitProductTargets: [String] = [
     "ForgeKit",
     "ForgeBase",
     "ForgeLogKit",
+    "EchoForge",
 ]
 var forgeKitTargetDependencies: [Target.Dependency] = [
     "ForgeBase",
     "ForgeLogKit",
+    "EchoForge",
 ]
 
 if isApplePlatform {
@@ -48,6 +50,10 @@ var products: [Product] = [
     .library(
         name: "ForgeLogKitC",
         targets: ["ForgeLogKitC"]
+    ),
+    .library(
+        name: "EchoForge",
+        targets: ["EchoForge"]
     ),
 ]
 
@@ -114,6 +120,20 @@ var targets: [Target] = [
         path: "Tests/ForgeLogKitCTestSupport",
         publicHeadersPath: "."
     ),
+    .target(
+        name: "EchoForge",
+        dependencies: [
+            "ForgeBase",
+            "ForgeLogKit",
+            .product(name: "NIO", package: "swift-nio"),
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+        ],
+        path: "Sources/EchoForge",
+        swiftSettings: sharedSwiftSettings + [
+            .define("FORGELOG_DISABLED", .when(configuration: .release)),
+        ]
+    ),
     .testTarget(
         name: "ForgeKitTests",
         dependencies: ["ForgeKit"],
@@ -129,6 +149,17 @@ var targets: [Target] = [
         name: "ForgeLogKitTests",
         dependencies: forgeLogKitTestDependencies,
         path: "Tests/ForgeLogKitTests",
+        swiftSettings: sharedSwiftSettings
+    ),
+    .testTarget(
+        name: "EchoForgeTests",
+        dependencies: [
+            "EchoForge",
+            "ForgeLogKit",
+            "ForgeBase",
+            .product(name: "NIO", package: "swift-nio"),
+        ],
+        path: "Tests/EchoForgeTests",
         swiftSettings: sharedSwiftSettings
     ),
 ]
@@ -211,6 +242,9 @@ let package = Package(
         .iOS(.v15),
     ],
     products: products,
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),
+    ],
     targets: targets,
     swiftLanguageModes: [.v6]
 )

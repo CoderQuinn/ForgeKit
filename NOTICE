@@ -33,6 +33,14 @@ Consolidated First-Party Components (Apache-2.0)
    - License: Apache License, Version 2.0 (TunForge wrapper/runtime/adapter code);
      vendored lwIP sources under Sources/Lwip/src retain their original licenses below.
 
+4. EchoForge
+   - Upstream repository: https://github.com/CoderQuinn/EchoForge
+   - Imported commit: ba418ae2c9aff5971f6ad399415af57f45e3b9c3
+   - Historical tags: v0.4.0, v0.3.0, 0.2.0, 0.1.0
+   - Tracking issue: CoderQuinn/EchoForge#50
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0
+
 ================================================================================
 Third-Party Components & License Notices
 ================================================================================
@@ -115,3 +123,7 @@ A. lwIP (vendored in Sources/Lwip/src)
       such forms and that any documentation, advertising materials, and other
       materials related to such distribution and use acknowledge that the
       software was developed by the University of California, Berkeley.
+
+B. SwiftNIO (external public SwiftPM dependency used by EchoForge)
+   - Repository: https://github.com/apple/swift-nio.git
+   - License: Apache License, Version 2.0 (with Runtime Library Exception)
