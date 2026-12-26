@@ -41,6 +41,15 @@ Consolidated First-Party Components (Apache-2.0)
    - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
    - License: Apache License, Version 2.0
 
+5. ForgeRuleCore and GeoMMDBBridge
+   - Upstream repository: https://github.com/CoderQuinn/ForgeRuleCore
+   - Imported commit: d4222f61b9d2cc0121c6a33eabe1dfef4637d4f5
+   - Historical tags: (none)
+   - Tracking issue: CoderQuinn/ForgeRuleCore#16
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0; vendored libmaxminddb and MaxMind-DB
+     test fixtures retain their upstream licenses below.
+
 ================================================================================
 Third-Party Components & License Notices
 ================================================================================
@@ -127,3 +136,20 @@ A. lwIP (vendored in Sources/Lwip/src)
 B. SwiftNIO (external public SwiftPM dependency used by EchoForge)
    - Repository: https://github.com/apple/swift-nio.git
    - License: Apache License, Version 2.0 (with Runtime Library Exception)
+
+C. libmaxminddb (vendored in Sources/ForgeRuleCore/GeoMMDB/libmaxminddb)
+   - Upstream project: MaxMind libmaxminddb
+   - License: Apache License, Version 2.0
+     (full license file retained at Sources/ForgeRuleCore/GeoMMDB/libmaxminddb/LICENSE)
+   - Compatibility helpers in Sources/ForgeRuleCore/GeoMMDB/libmaxminddb/src/maxminddb-compat-util.h
+     retain BSD-3-Clause notices from:
+     - Copyright (c) 2005 Pascal Gloor <pascal.gloor@spale.com> (mmdb_memmem)
+     - Copyright (c) 2009 David Schultz <das@FreeBSD.org> (mmdb_strnlen)
+     - Copyright (c) 1988, 1993 The Regents of the University of California (mmdb_strdup, mmdb_strndup)
+
+D. MaxMind-DB Test Fixtures (Tests/ForgeRuleCoreTests/Fixtures)
+   - Upstream project: https://github.com/maxmind/MaxMind-DB
+   - Pinned upstream commit: d892347778e5f2c080dc86a046d46e68e982e81c
+   - Files: GeoIP2-Country-Test.mmdb, MaxMind-DB-string-value-entries.mmdb
+   - License: MIT License
+     (full license text retained at Tests/ForgeRuleCoreTests/Fixtures/LICENSE-MaxMind-DB.txt)

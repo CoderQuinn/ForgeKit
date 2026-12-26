@@ -13,6 +13,7 @@ Swift 6 strict-concurrency monorepo consolidating reusable networking modules wi
 - **`ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`** (Swift & C on Apple + Linux; ObjC on Apple): Privacy-aware structured logging and secret redaction. Uses Apple Unified Logging (`os.log`) and Objective-C adapter on Apple, and a portable non-`os.log` backend on Linux.
 - **`TunForge` / `TunForgeCore` / `Lwip`** (Apple: macOS 13+ / iOS 15+): Single vendored lwIP engine, Objective-C neutral runtime and TCP stack core, and Swift facade. Isolated to Apple platforms because it depends on Objective-C, Mach timing, and libdispatch.
 - **`EchoForge`** (Apple + Linux): DNS fast sniffer, RFC 1035 parser/builder, fake-IP pool, cache, circuit breaker, UDP relay, and `DNSService` built on public `apple/swift-nio` (no default runtime interception).
+- **`ForgeRuleCore`** (Apple + Linux): Domain/IP/GeoSite/GeoIP rule engine, field routing compiler, bundle loader, and vendored `libmaxminddb` + `GeoMMDBBridge` MMDB country lookup. Apple App Group container resolution is isolated to Apple platforms.
 
 See [`docs/MIGRATION.md`](docs/MIGRATION.md) for upstream provenance, rollback instructions, and platform scope, and [`NOTICE`](NOTICE) for attribution and third-party license terms.
 
@@ -38,8 +39,14 @@ Open `Package.swift` in Xcode, or run:
 
 ```bash
 swift package describe
-swift test --configuration debug -Xswiftc -warnings-as-errors
+swift test --configuration debug --enable-code-coverage -Xswiftc -warnings-as-errors
 swift test --configuration release -Xswiftc -warnings-as-errors
+```
+
+External GitHub consumer verification against an exact pushed 40-character commit SHA (isolated temporary cache, no local substitution):
+
+```bash
+python3 Scripts/verify-external-consumer.py --revision <40-char-github-sha>
 ```
 
 Unsigned generic iOS device builds (macOS with Xcode 26.6):

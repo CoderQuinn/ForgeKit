@@ -18,16 +18,26 @@ var forgeKitProductTargets: [String] = [
     "ForgeBase",
     "ForgeLogKit",
     "EchoForge",
+    "ForgeRuleCore",
 ]
 var forgeKitTargetDependencies: [Target.Dependency] = [
     "ForgeBase",
     "ForgeLogKit",
     "EchoForge",
+    "ForgeRuleCore",
+]
+var forgeKitTestDependencies: [Target.Dependency] = [
+    "ForgeKit",
+    "ForgeBase",
+    "ForgeLogKit",
+    "EchoForge",
+    "ForgeRuleCore",
 ]
 
 if isApplePlatform {
     forgeKitProductTargets.append("TunForge")
     forgeKitTargetDependencies.append("TunForge")
+    forgeKitTestDependencies.append("TunForge")
 }
 
 var products: [Product] = [
@@ -54,6 +64,10 @@ var products: [Product] = [
     .library(
         name: "EchoForge",
         targets: ["EchoForge"]
+    ),
+    .library(
+        name: "ForgeRuleCore",
+        targets: ["ForgeRuleCore"]
     ),
 ]
 
@@ -134,9 +148,42 @@ var targets: [Target] = [
             .define("FORGELOG_DISABLED", .when(configuration: .release)),
         ]
     ),
+    .target(
+        name: "libmaxminddb",
+        path: "Sources/ForgeRuleCore/GeoMMDB/libmaxminddb",
+        sources: [
+            "src/data-pool.c",
+            "src/maxminddb.c",
+        ],
+        publicHeadersPath: "include",
+        cSettings: [
+            .define("MMDB_UINT128_IS_BYTE_ARRAY"),
+            .define("PACKAGE_VERSION", to: "\"0.1.0\""),
+            .headerSearchPath("src"),
+        ]
+    ),
+    .target(
+        name: "GeoMMDBBridge",
+        dependencies: ["libmaxminddb"],
+        path: "Sources/ForgeRuleCore/GeoMMDB/GeoMMDBBridge",
+        publicHeadersPath: "include",
+        cSettings: [
+            .define("MMDB_UINT128_IS_BYTE_ARRAY"),
+        ]
+    ),
+    .target(
+        name: "ForgeRuleCore",
+        dependencies: ["GeoMMDBBridge", "ForgeBase"],
+        path: "Sources/ForgeRuleCore",
+        exclude: [
+            "GeoMMDB/GeoMMDBBridge",
+            "GeoMMDB/libmaxminddb",
+        ],
+        swiftSettings: sharedSwiftSettings
+    ),
     .testTarget(
         name: "ForgeKitTests",
-        dependencies: ["ForgeKit"],
+        dependencies: forgeKitTestDependencies,
         swiftSettings: sharedSwiftSettings
     ),
     .testTarget(
@@ -160,6 +207,18 @@ var targets: [Target] = [
             .product(name: "NIO", package: "swift-nio"),
         ],
         path: "Tests/EchoForgeTests",
+        swiftSettings: sharedSwiftSettings
+    ),
+    .testTarget(
+        name: "ForgeRuleCoreTests",
+        dependencies: ["ForgeRuleCore", "GeoMMDBBridge", "libmaxminddb"],
+        path: "Tests/ForgeRuleCoreTests",
+        resources: [
+            .copy("Fixtures"),
+        ],
+        cSettings: [
+            .define("MMDB_UINT128_IS_BYTE_ARRAY"),
+        ],
         swiftSettings: sharedSwiftSettings
     ),
 ]
