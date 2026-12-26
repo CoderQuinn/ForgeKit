@@ -10,8 +10,8 @@ Swift 6 strict-concurrency monorepo consolidating reusable networking modules wi
 
 - **`ForgeKit`** (aggregate library product): Exposes `ForgeKit` alongside all platform-available Swift modules for direct `import`.
 - **`ForgeBase` / `ForgeBaseC`** (Apple + Linux): IPv4/CIDR utilities, packet buffers/views, and UDP/IPv4 packet construction. Uses `Network.IPv4Address` on Apple and a tested compatible `IPv4Address` type on Linux.
-- **`ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`** (Swift & C on Apple + Linux; ObjC on Apple): Privacy-aware structured logging and secret redaction. Uses Apple Unified Logging (`os.log`) and Objective-C adapter on Apple, and a portable non-`os.log` backend on Linux.
-- **`TunForge` / `TunForgeCore` / `Lwip`** (Apple: macOS 13+ / iOS 15+): Single vendored lwIP engine, Objective-C neutral runtime and TCP stack core, and Swift facade. Isolated to Apple platforms because it depends on Objective-C, Mach timing, and libdispatch.
+- **`ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`** (Swift & C on Apple + Linux; ObjC on Apple): Privacy-aware structured logging and secret redaction. Apple uses Unified Logging and offers an Objective-C adapter. On Linux, Swift and C write bounded, single-line records to local stderr. Public messages redact recognized secrets. Private records show only the level and `<private>`, hiding the category, fields and message.
+- **`TunForge` / `TunForgeCore` / `Lwip`** (Apple: macOS 13+ / iOS 15+): Single vendored lwIP engine, Objective-C neutral runtime and TCP stack core, and Swift facade. Configure `TFGlobalScheduler` once before first use. See [TunForge startup](docs/MIGRATION.md#tunforge-startup) for queue and lifecycle requirements.
 - **`EchoForge`** (Apple + Linux): DNS fast sniffer, RFC 1035 parser/builder, fake-IP pool, cache, circuit breaker, UDP relay, and `DNSService` built on public `apple/swift-nio` (no default runtime interception).
 - **`ForgeRuleCore`** (Apple + Linux): Domain/IP/GeoSite/GeoIP rule engine, field routing compiler, bundle loader, and vendored `libmaxminddb` + `GeoMMDBBridge` MMDB country lookup. Apple App Group container resolution is isolated to Apple platforms.
 
@@ -19,13 +19,13 @@ See [`docs/MIGRATION.md`](docs/MIGRATION.md) for upstream provenance, rollback i
 
 ## Requirements
 
-- Swift tools-version `6.3` (CI verified on **Xcode 26.6 / Apple Swift 6.3.3** on macOS & iOS and **Swift 6.4.4** on Linux)
-- Swift 6 language mode and `NonisolatedNonsendingByDefault` on all targets (no `unsafeFlags`, no global `@MainActor` default isolation)
+- Swift tools-version `6.3` (CI toolchains include **Xcode 26.6 / Apple Swift 6.3.3** on macOS & iOS and **Swift 6.4.4** on Linux)
+- Swift 6 language mode and `NonisolatedNonsendingByDefault` on all Swift targets (no `unsafeFlags`, no global `@MainActor` default isolation)
 - macOS 13+ / iOS 15+ (plus Linux via SwiftPM); external public dependency: [`apple/swift-nio`](https://github.com/apple/swift-nio) (used by `EchoForge`)
 
 ## Concurrency Policy
 
-All targets use Swift 6 strict concurrency with `NonisolatedNonsendingByDefault`:
+All Swift targets use Swift 6 strict concurrency with `NonisolatedNonsendingByDefault`:
 
 - **`async`/`await`**: Use native `async`/`await` APIs; avoid completion-handler wrappers and blocking waits.
 - **`Sendable`**: Values crossing isolation boundaries must be safely `Sendable`; do not introduce `@unchecked Sendable` or `nonisolated(unsafe)` in the baseline.
@@ -43,10 +43,18 @@ swift test --configuration debug --enable-code-coverage -Xswiftc -warnings-as-er
 swift test --configuration release -Xswiftc -warnings-as-errors
 ```
 
-External GitHub consumer verification against an exact pushed 40-character commit SHA (isolated temporary cache, no local substitution):
+Check the public dependency graph and native inputs from the package root with Python 3.9+, SwiftPM and Clang. Resolve first to generate the local `Package.resolved`.
 
 ```bash
-python3 Scripts/verify-external-consumer.py --revision <40-char-github-sha>
+swift package resolve
+python3 -B Scripts/verify_public_boundary.py
+python3 -B Scripts/test_public_boundary.py
+```
+
+To [verify an external consumer](docs/MIGRATION.md#external-consumer-verification), set `FORGEKIT_SHA` to a full 40-character commit SHA pushed to the official GitHub repository. Each invocation starts with empty caches and runs both probes in Debug and Release.
+
+```bash
+python3 -B Scripts/verify-external-consumer.py --revision "$FORGEKIT_SHA"
 ```
 
 Unsigned generic iOS device builds (macOS with Xcode 26.6):

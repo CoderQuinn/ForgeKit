@@ -4,7 +4,7 @@
 Runs in an isolated temporary directory with empty SwiftPM/Clang caches and
 forbids any local path or non-HTTPS dependency substitution. Builds and runs
 both Debug and Release consumers with `-Xswiftc -warnings-as-errors`, exercising
-all five consolidated modules and auditing the checked-out manifest and pins.
+the platform's modules and auditing the checked-out manifest and consumer pins.
 """
 
 from __future__ import annotations
@@ -19,19 +19,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-DEFAULT_URL = "https://github.com/CoderQuinn/ForgeKit.git"
-LEGACY_FORGE_URLS = {
-    "https://github.com/CoderQuinn/ForgeBase.git",
-    "https://github.com/CoderQuinn/ForgeBase",
-    "https://github.com/CoderQuinn/ForgeLogKit.git",
-    "https://github.com/CoderQuinn/ForgeLogKit",
-    "https://github.com/CoderQuinn/TunForge.git",
-    "https://github.com/CoderQuinn/TunForge",
-    "https://github.com/CoderQuinn/EchoForge.git",
-    "https://github.com/CoderQuinn/EchoForge",
-    "https://github.com/CoderQuinn/ForgeRuleCore.git",
-    "https://github.com/CoderQuinn/ForgeRuleCore",
-}
+from verify_public_boundary import FORGEKIT, check_manifest, check_pins
+
+DEFAULT_URL = FORGEKIT["forgekit"]
 
 AGGREGATE_PROBE_SWIFT = r'''import EchoForge
 import ForgeBase
@@ -39,10 +29,8 @@ import ForgeKit
 import ForgeLogKit
 import ForgeRuleCore
 import Foundation
-#if canImport(Network)
+#if os(macOS)
 import Network
-#endif
-#if canImport(TunForge)
 import TunForge
 #endif
 
@@ -82,7 +70,7 @@ let logger = FLLog(category: "ConsumerProbe")
 logger.log(.info, "token=synthetic-consumer-canary", fields: fields)
 
 // 3. TunForge (Apple platforms): Swift surface via ForgeKit aggregate product
-#if canImport(TunForge)
+#if os(macOS)
 precondition(TFTCPConnectionTerminationReasonSwift.none.description == "none")
 precondition(TFTCPConnectionTerminationReasonSwift.close.description == "close")
 precondition(TFTCPConnectionTerminationReasonSwift.reset.description == "reset")
@@ -113,15 +101,20 @@ precondition(reader.countryCode(of: FBIPv4(a: 214, b: 78, c: 120, d: 1)) == .us)
 do {
     _ = try MMDBReader(url: URL(fileURLWithPath: "/nonexistent/forgekit-missing.mmdb"))
     fatalError("Expected MMDBOpenError for missing database")
-} catch is MMDBOpenError {}
+} catch let error as MMDBOpenError {
+    precondition(error.status != 0)
+}
 let badFieldJSON = Data(#"{"routing":{"rules":[{"outboundTag":"direct","ip":["not-a-cidr"]}]}}"#.utf8)
 let decoded = try JSONDecoder().decode(RoutingConfigJSON.self, from: badFieldJSON)
 let compiled = FieldRoutingRuleFactory.compile(fields: decoded.routing?.rules ?? [])
-precondition(!compiled.isSuccessful && !compiled.diagnostics.isEmpty)
+precondition(!compiled.isSuccessful && compiled.rules.isEmpty)
+precondition(compiled.diagnostics == [FieldRoutingDiagnostic(fieldIndex: 0, reason: .unsupportedIPEntry)])
 do {
     _ = try ForgeRuleCoreBundle.makeRuleCore(appGroup: "   ", rules: [])
     fatalError("Expected invalidAppGroupIdentifier")
-} catch ForgeRuleCoreBundleError.invalidAppGroupIdentifier {}
+} catch ForgeRuleCoreBundleError.invalidAppGroupIdentifier(let identifier) {
+    precondition(identifier == "   ")
+}
 let geosite = try GeoSiteDB(jsonURL: URL(fileURLWithPath: geositePath))
 let geoip = GeoIPDB(lookup: try MMDBCountryLookup(url: URL(fileURLWithPath: mmdbPath)), preheatKeys: ["us"])
 let core = RuleCore(
@@ -152,17 +145,16 @@ import ForgeBase
 import ForgeBaseC
 import ForgeLogKit
 import ForgeLogKitC
-#if canImport(ForgeLogKitOC)
-import ForgeLogKitOC
-#endif
 import ForgeRuleCore
 import Foundation
-#if canImport(TunForge)
+#if os(macOS)
+import Dispatch
+import ForgeLogKitOC
 import TunForge
 import TunForgeCore
 #endif
 
-// Verify ForgeBaseC and ForgeLogKitC C entry points and synthetic secret redaction
+// ForgeBaseC exposes a header only. Exercise the ForgeLogKitC entry points.
 let canary = "synthetic-c-consumer-secret-98765"
 let input = "Authorization: Bearer \(canary)\ntoken=\(canary)"
 let redacted: String = input.withCString { cInput in
@@ -183,38 +175,46 @@ precondition(handle != nil)
 FLLogCLogH(handle, FL_LOG_LEVEL_INFO, FL_LOG_PRIVACY_PRIVATE, "token=\(canary)")
 FLLogCDestroy(handle)
 
-#if canImport(ForgeLogKitOC)
+#if os(macOS)
 let ocHandle = FLLogOCCreate("com.forgekit.consumer", "CompatOC")
-FLLogOCLogH(ocHandle, .info, .private, "token=\(canary)")
+FLLogOCLogH(ocHandle, FLLogOCLevel(rawValue: 1)!, FLLogOCPrivacy(rawValue: 0)!, "token=\(canary)")
 FLLogOCDestroy(ocHandle)
-#endif
 
-#if canImport(TunForge)
-import Dispatch
-let packetsQueue = DispatchQueue(label: "com.forgekit.consumer.packets")
-let connectionsQueue = DispatchQueue(label: "com.forgekit.consumer.connections")
-TFGlobalScheduler.shared().configure(
-    withPacketsQueue: packetsQueue,
-    connectionsQueue: connectionsQueue
-)
-let runtime = TunForgeLwIPRuntime.default()
-runtime.performSync {
-    runtime.start()
-    precondition(runtime.isRunning)
-    runtime.stop()
-    precondition(!runtime.isRunning)
-    runtime.start()
-    precondition(runtime.isRunning)
-    runtime.stop()
-    precondition(!runtime.isRunning)
+func verifyTunForge() {
+    // Configure once before either singleton is acquired. Only one owns the lifecycle at a time.
+    let packets = DispatchQueue(label: "com.forgekit.consumer.packets")
+    let scheduler = TFGlobalScheduler.shared()
+    scheduler.configure(
+        withPacketsQueue: packets,
+        connectionsQueue: DispatchQueue(label: "com.forgekit.consumer.connections")
+    )
+    TunForgeLwIPRuntimeSwift.shared.performSync {
+        dispatchPrecondition(condition: .onQueue(packets))
+        let runtime = TunForgeLwIPRuntimeSwift.shared
+        precondition(!runtime.isRunning)
+        for _ in 0..<2 {
+            runtime.start()
+            precondition(runtime.isRunning)
+            runtime.stop()
+            precondition(!runtime.isRunning)
+        }
+        print("TunForge runtime cycles passed")
+    }
+    scheduler.packetsPerformSync {
+        dispatchPrecondition(condition: .onQueue(packets))
+        let stack = TFIPStackSwift.shared
+        let runtime = TunForgeLwIPRuntimeSwift.shared
+        precondition(!runtime.isRunning)
+        for _ in 0..<2 {
+            stack.start()
+            precondition(runtime.isRunning)
+            stack.stop()
+            precondition(!runtime.isRunning)
+        }
+        print("TunForge stack cycles passed")
+    }
 }
-let stack = TFIPStack.default()
-TFGlobalScheduler.shared().packetsPerformSync {
-    stack.start()
-    stack.stop()
-    stack.start()
-    stack.stop()
-}
+verifyTunForge()
 #endif
 
 print("compat c/objc consumer passed")
@@ -226,11 +226,27 @@ def check(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def stage(message: str) -> None:
+    print(f"[consumer] {message}", file=sys.stderr, flush=True)
+
+
+def isolated_environment(cache: Path) -> dict[str, str]:
+    # Ignore user/system URL rewrites, injected Git config, mirrors and local SwiftCI paths.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SWIFTPM_"))
+           and k not in {"SWIFTCI_USE_LOCAL_DEPS", "SWIFT_BUILD_PATH"}}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+               CLANG_MODULE_CACHE_PATH=str(cache), SWIFTPM_MODULECACHE_OVERRIDE=str(cache))
+    return env
+
+
 def run_cmd(argv: list[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, shell=False)
+    proc = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, shell=False)
+    check(proc.returncode == 0,
+          f"{' '.join(argv[:2])} exited {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
+    return proc
 
 
-def make_consumer_manifest(url: str, revision: str, is_apple: bool) -> str:
+def make_consumer_manifest(revision: str, is_apple: bool) -> str:
     compat_deps = [
         '.product(name: "ForgeBase", package: "ForgeKit")',
         '.product(name: "ForgeBaseC", package: "ForgeKit")',
@@ -256,7 +272,7 @@ let package = Package(
         .iOS(.v15),
     ],
     dependencies: [
-        .package(url: "{url}", revision: "{revision}"),
+        .package(url: "{DEFAULT_URL}", revision: "{revision}"),
     ],
     targets: [
         .executableTarget(
@@ -285,68 +301,49 @@ let package = Package(
 '''
 
 
+def verify_checkout(build: Path, pin: dict, env: dict[str, str]) -> Path:
+    url = pin["location"]
+    checkout = build / "checkouts" / Path(url).stem
+    check(checkout.resolve() == checkout and (checkout / ".git").is_dir(),
+          f"Missing or linked checkout: {checkout.name}")
+
+    def git(repo: Path, *args: str) -> str:
+        return run_cmd(["git", *args], cwd=repo, env=env).stdout.strip()
+
+    # SwiftPM may clone via its own bare repository inside the fresh scratch directory.
+    origin = git(checkout, "remote", "get-url", "origin")
+    if origin != url:
+        mirror = Path(origin.removeprefix("file://"))
+        check(mirror.parent == build / "repositories" and mirror.resolve() == mirror,
+              f"Unexpected checkout origin: {checkout.name}")
+        check(git(mirror, "remote", "get-url", "origin") == url, f"Wrong upstream: {checkout.name}")
+    check(git(checkout, "rev-parse", "HEAD") == pin["state"]["revision"],
+          f"Checkout revision differs from pin: {checkout.name}")
+    check(not git(checkout, "status", "--porcelain"), f"Dirty checkout: {checkout.name}")
+    return checkout
+
+
 def audit_resolved_and_checkout(
-    root: Path,
-    url: str,
-    revision: str,
-    is_apple: bool,
-    spm_flags: list[str],
-    env: dict[str, str],
+    root: Path, revision: str, spm_flags: list[str], env: dict[str, str],
 ) -> dict:
     resolved_path = root / "Package.resolved"
-    check(resolved_path.is_file(), "Package.resolved was not generated")
+    check(resolved_path.is_file() and not resolved_path.is_symlink(), "Missing or linked consumer lockfile")
     pins = json.loads(resolved_path.read_text())["pins"]
-    check(len(pins) >= 1, "Package.resolved contains no pins")
-
-    forgekit_pins = [p for p in pins if p.get("identity", "").lower() == "forgekit"]
-    check(len(forgekit_pins) == 1, f"Expected exactly 1 ForgeKit pin, found {len(forgekit_pins)}")
-    fk_pin = forgekit_pins[0]
-    check(fk_pin["location"] == url, f"Substituted ForgeKit URL: {fk_pin['location']}")
-    check(fk_pin["state"]["revision"] == revision, f"Resolved revision mismatch: {fk_pin['state']}")
-
-    for pin in pins:
-        loc = pin.get("location", "")
-        check(loc.startswith("https://"), f"Non-HTTPS or local dependency pin detected: {loc}")
-        check(loc not in LEGACY_FORGE_URLS, f"Legacy standalone Forge dependency detected: {loc}")
-
-    checkout = root / ".build/checkouts/ForgeKit"
-    check(checkout.is_dir(), f"Expected checkout directory at {checkout}")
-    actual_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
-    check(actual_sha == revision, f"Checkout HEAD {actual_sha} != expected {revision}")
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout, text=True).strip()
-    check(not dirty, f"Dirty ForgeKit checkout: {dirty}")
-
-    nested_manifests = [
-        str(p.relative_to(checkout))
-        for p in checkout.rglob("Package.swift")
-        if p != checkout / "Package.swift"
-    ]
+    check_pins(pins, consumer=True)
+    fk_pin = next(p for p in pins if p["identity"] == "forgekit")
+    check(fk_pin["state"]["revision"] == revision, "ForgeKit pin differs from requested commit")
+    checkouts = {p["identity"]: verify_checkout(root / ".build", p, env) for p in pins}
+    checkout = checkouts["forgekit"]
+    nested_manifests = [str(p.relative_to(checkout)) for p in checkout.rglob("Package.swift")
+                        if p != checkout / "Package.swift"]
     check(not nested_manifests, f"Nested Package.swift files found: {nested_manifests}")
 
-    dump_proc = run_cmd(["swift", "package", *spm_flags, "dump-package"], cwd=checkout, env=env)
-    check(dump_proc.returncode == 0, f"dump-package failed:\n{dump_proc.stderr}")
-    dump = json.loads(dump_proc.stdout)
-
-    for dep in dump.get("dependencies", []):
-        check("fileSystem" not in dep, f"Local fileSystem dependency in ForgeKit: {dep}")
-        for sc in dep.get("sourceControl", []):
-            for loc in sc.get("location", {}).get("remote", []):
-                remote_url = loc.get("urlString", "")
-                check(remote_url.startswith("https://"), f"Non-HTTPS remote dependency: {remote_url}")
-                check(remote_url not in LEGACY_FORGE_URLS, f"Legacy standalone dependency: {remote_url}")
-
+    stage("Check ForgeKit manifest, products and native sources")
+    dump = json.loads(run_cmd(["swift", "package", *spm_flags, "dump-package"], checkout, env).stdout)
+    check_manifest(checkout, dump)
+    check(len(dump["dependencies"]) == 1, "Only swift-nio may be a direct ForgeKit dependency")
     product_names = [p["name"] for p in dump["products"]]
-    target_names = [t["name"] for t in dump["targets"]]
-    check(len(product_names) == len(set(product_names)), f"Duplicate products: {product_names}")
-    check(len(target_names) == len(set(target_names)), f"Duplicate targets: {target_names}")
-
-    expected_c_targets = {"ForgeBaseC", "ForgeLogKitC", "GeoMMDBBridge", "libmaxminddb"}
-    if is_apple:
-        expected_c_targets.update({"ForgeLogKitOC", "Lwip", "TunForgeCore"})
-    missing_c = sorted(expected_c_targets - set(target_names))
-    check(not missing_c, f"Missing C/ObjC targets: {missing_c}")
-    if is_apple:
-        check(target_names.count("Lwip") == 1, f"Expected single Lwip target, found {target_names.count('Lwip')}")
+    check(len(product_names) == len({n.casefold() for n in product_names}), "Duplicate products")
 
     for target in dump["targets"]:
         for setting in target.get("settings", []):
@@ -354,11 +351,11 @@ def audit_resolved_and_checkout(
             check("unsafeFlags" not in kind, f"Forbidden unsafeFlags in target {target['name']}")
 
     return {
-        "checkout_revision": actual_sha,
+        "checkout_revision": fk_pin["state"]["revision"],
         "clean_checkout": True,
         "pins": [{"identity": p["identity"], "location": p["location"], "revision": p["state"].get("revision")} for p in pins],
         "products": product_names,
-        "targets": target_names,
+        "targets": [t["name"] for t in dump["targets"]],
         "nested_manifests": nested_manifests,
     }
 
@@ -366,18 +363,18 @@ def audit_resolved_and_checkout(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", required=True, help="Exact 40-char GitHub commit SHA of ForgeKit")
-    parser.add_argument("--url", default=DEFAULT_URL, help=f"Public HTTPS GitHub URL (default: {DEFAULT_URL})")
+    parser.add_argument("--url", default=DEFAULT_URL, choices=[DEFAULT_URL], help="Official ForgeKit URL only")
     parser.add_argument("--output", type=Path, help="Optional path to write JSON verification report")
     args = parser.parse_args()
 
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         parser.error("--revision must be an exact 40-character lowercase hexadecimal SHA")
-    if not args.url.startswith("https://github.com/"):
-        parser.error("--url must be a public https://github.com/ repository URL (local substitution is forbidden)")
+    if sys.platform not in {"darwin", "linux"}:
+        parser.error("Run on macOS or Linux")
 
-    is_apple = platform.system() == "Darwin"
+    is_apple = sys.platform == "darwin"
     with tempfile.TemporaryDirectory(prefix="forgekit-external-consumer-") as tmp:
-        tmp_path = Path(tmp)
+        tmp_path = Path(tmp).resolve()
         root = tmp_path / "consumer"
         cache_dir = tmp_path / "spm-cache"
         config_dir = tmp_path / "spm-config"
@@ -386,35 +383,44 @@ def main() -> int:
         for d in (root / "Sources/AggregateProbe", root / "Sources/CompatCProbe", cache_dir, config_dir, security_dir, clang_cache):
             d.mkdir(parents=True, exist_ok=True)
 
-        (root / "Package.swift").write_text(make_consumer_manifest(args.url, args.revision, is_apple))
+        (root / "Package.swift").write_text(make_consumer_manifest(args.revision, is_apple))
         (root / "Sources/AggregateProbe/main.swift").write_text(AGGREGATE_PROBE_SWIFT)
         (root / "Sources/CompatCProbe/main.swift").write_text(COMPAT_C_PROBE_SWIFT)
 
-        env = os.environ.copy()
-        env["CLANG_MODULE_CACHE_PATH"] = str(clang_cache)
+        env = isolated_environment(clang_cache)
         spm_flags = [
             "--cache-path", str(cache_dir),
             "--config-path", str(config_dir),
             "--security-path", str(security_dir),
-            "--disable-dependency-cache",
+            "--manifest-cache", "none",
+            "--disable-dependency-cache", "--disable-netrc",
         ]
+        if is_apple:
+            spm_flags.append("--disable-keychain")
 
-        resolve = run_cmd(["swift", "package", *spm_flags, "resolve"], cwd=root, env=env)
-        check(resolve.returncode == 0, f"swift package resolve failed:\n{resolve.stderr}")
-
-        audit = audit_resolved_and_checkout(root, args.url, args.revision, is_apple, spm_flags, env)
-        mmdb_fixture = root / ".build/checkouts/ForgeKit/Tests/ForgeRuleCoreTests/Fixtures/GeoIP2-Country-Test.mmdb"
-        geosite_fixture = root / ".build/checkouts/ForgeKit/Tests/ForgeRuleCoreTests/Fixtures/Bundle/geosite-valid.json"
+        stage(f"Resolve {DEFAULT_URL} at {args.revision} with empty caches")
+        run_cmd(["swift", "package", *spm_flags, "resolve"], root, env)
+        spm_flags.append("--disable-automatic-resolution")
+        stage("Verify consumer pins, checkout origins and revisions")
+        audit = audit_resolved_and_checkout(root, args.revision, spm_flags, env)
+        fixtures = root / ".build/checkouts/ForgeKit/Tests/ForgeRuleCoreTests/Fixtures"
+        mmdb_fixture = fixtures / "GeoIP2-Country-Test.mmdb"
+        geosite_fixture = fixtures / "Bundle/geosite-valid.json"
         check(mmdb_fixture.is_file(), f"Missing MMDB fixture in checkout: {mmdb_fixture}")
         check(geosite_fixture.is_file(), f"Missing geosite fixture in checkout: {geosite_fixture}")
 
+        compat_output = "compat c/objc consumer passed"
+        if is_apple:
+            # Require both synchronous callbacks to have run, even in Release.
+            compat_output = "TunForge runtime cycles passed\nTunForge stack cycles passed\n" + compat_output
         runs: dict[str, dict[str, str]] = {}
         for config in ("debug", "release"):
             runs[config] = {}
             for target, extra_args, expected_out in (
                 ("AggregateProbe", [str(mmdb_fixture), str(geosite_fixture)], "aggregate consumer passed"),
-                ("CompatCProbe", [], "compat c/objc consumer passed"),
+                ("CompatCProbe", [], compat_output),
             ):
+                stage(f"Build and run {target} ({config})")
                 cmd = [
                     "swift", "run", *spm_flags,
                     "-c", config,
@@ -422,13 +428,17 @@ def main() -> int:
                     target, *extra_args,
                 ]
                 proc = run_cmd(cmd, cwd=root, env=env)
-                check(proc.returncode == 0, f"{target} ({config}) failed:\n{proc.stdout}\n{proc.stderr}")
+                if not is_apple:
+                    check("[INFO] <private>" in proc.stderr.splitlines() and "synthetic-" not in proc.stderr
+                          and "correlation_id=probe-1" not in proc.stderr,
+                          f"{target} ({config}) missing or exposed private log")
                 check(
                     proc.stdout.strip() == expected_out,
                     f"{target} ({config}) unexpected output: {proc.stdout!r}",
                 )
                 runs[config][target] = "passed"
 
+        stage("Both probes passed in Debug and Release")
         report = {
             "url": args.url,
             "revision": args.revision,
@@ -443,4 +453,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError) as error:
+        sys.exit(f"External consumer verification failed: {error}")

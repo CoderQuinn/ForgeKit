@@ -24,16 +24,36 @@ Consumers keep original module `import` statements unchanged while switching pac
 
 - **Apple (macOS 13+, iOS 15+)**: Full feature set across all five modules:
   - `ForgeBase` / `ForgeBaseC`: Full APIs using Apple `Network.IPv4Address`.
-  - `ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`: Full Unified Logging (`os.log`), redaction, structured field formatting, concurrent C/ObjC handle lifecycle, and Objective-C wrapper. No persistent log export is invented beyond upstream scope.
+  - `ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC`: Unified Logging (`os.log`), redaction, structured fields and a shared C/Objective-C handle lifecycle.
   - `TunForge` / `TunForgeCore` / `Lwip`: Full vendored lwIP (`src` + `custom`), `LWIP_IOS`/`LWIP_MACOS` and `TUNFORGE_DEBUG`/`TUNFORGE_RELEASE` macros, Objective-C runtime/stack/TCP connection core, and Swift surface.
   - `EchoForge`: Full DNS sniffer, parser, message builder, fake-IP pool, cache, circuit breaker, UDP relay, and `DNSService` using public `apple/swift-nio` (`NIO`, `NIOCore`, `NIOPosix`) without unused `swift-nio-transport-services` and without default runtime interception.
   - `ForgeRuleCore` / `GeoMMDBBridge` / `libmaxminddb`: Full rule engine, matchers, field routing compiler, App Group bundle loader, and MMDB reader (`maxminddb.c`, `data-pool.c`).
-- **Linux (Swift 6.4.4 CI)**: Genuinely usable portable subset:
+- **Linux (Swift 6.4.4 CI)**
   - `ForgeBase` / `ForgeBaseC`: Full portable APIs using a tested non-Apple `ForgeBase.IPv4Address` compatibility type.
-  - `ForgeLogKit` / `ForgeLogKitC`: Portable non-`os.log` backend preserving secret redaction, structured formatting, subsystem configuration, and thread-safe C handle lifecycle.
+  - `ForgeLogKit` / `ForgeLogKitC`: Swift and C write bounded, single-line records to local stderr. Public messages redact recognized secrets. Private records contain only the level and `<private>`. The category, structured fields and message stay hidden.
   - `EchoForge`: Full DNS stack using `apple/swift-nio` and `ForgeBase.IPv4Address`.
-  - `ForgeRuleCore` / `GeoMMDBBridge` / `libmaxminddb`: Full rule engine, matchers, field routing compiler, resource-directory bundle assembly, and MMDB reader. Apple App Group container lookup (`containerURL(forSecurityApplicationGroupIdentifier:)`) is isolated to Apple platforms and returns `.invalidAppGroupIdentifier` on non-Apple platforms unless a custom `containerURLResolver` is injected.
+  - `ForgeRuleCore` / `GeoMMDBBridge` / `libmaxminddb`: Use `GeoSiteDB(jsonURL:)` and `MMDBCountryLookup(url:)` with local files to build the rule engine. The public App Group loader throws `.invalidAppGroupIdentifier` on Linux.
   - `ForgeLogKitOC`, `Lwip`, `TunForgeCore`, `TunForge`: Apple-only (require Objective-C/Foundation, `mach_absolute_time`, and Apple libdispatch) and isolated by platform conditions in `Package.swift`.
+
+### TunForge startup
+
+On Apple platforms, add the `TunForgeCore` product for `TFGlobalScheduler`. Configure it once with two active serial queues **before** accessing the shared runtime or stack. The packet queue owns lwIP state. The connections queue delivers stack-level accept callbacks.
+
+```swift
+import Dispatch
+import TunForgeCore
+
+let scheduler = TFGlobalScheduler.shared()
+scheduler.configure(
+    withPacketsQueue: DispatchQueue(label: "example.packets"),
+    connectionsQueue: DispatchQueue(label: "example.connections")
+)
+scheduler.packetsPerformSync { TFIPStack.default().start() }
+// At shutdown, use the same lifecycle owner on the packet queue.
+scheduler.packetsPerformSync { TFIPStack.default().stop() }
+```
+
+If you use the neutral runtime directly, call its lifecycle methods inside `performSync`. While `TFIPStack` owns the runtime, start and stop only through the stack.
 
 ### Third-Party Notices
 
@@ -66,22 +86,32 @@ Consumers can revert to any standalone repository pinned at its exact imported c
 
 ## External Consumer Verification
 
-After pushing a candidate commit to `https://github.com/CoderQuinn/ForgeKit.git`, verify external SwiftPM consumption in an isolated temporary directory with empty caches against the exact 40-character GitHub SHA (no local substitution):
+From the repository root, run the local checks with Python 3.9+, SwiftPM and Clang. The tests cover dependency substitution, duplicate targets, missing native inputs and a duplicate-symbol link failure.
 
 ```bash
-python3 Scripts/verify-external-consumer.py --revision <40-char-github-sha>
+swift package resolve
+python3 -B Scripts/verify_public_boundary.py
+python3 -B Scripts/test_public_boundary.py
 ```
 
-This builds and executes both `AggregateProbe` (depending solely on the `ForgeKit` product) and `CompatCProbe` (depending on standalone compatibility products including C/ObjC targets) in both Debug and Release configurations with `-Xswiftc -warnings-as-errors`, invoking all five modules and auditing `Package.resolved` and the checked-out manifest.
+For a published commit, set `FORGEKIT_SHA` to its full lowercase SHA and run the following command separately on macOS and Linux.
+
+```bash
+python3 -B Scripts/verify-external-consumer.py --revision "$FORGEKIT_SHA"
+```
+
+The verifier starts with empty caches and ignores global Git URL rewrites. It checks the consumer’s generated `Package.resolved`, checkout origins and revisions, and the fetched ForgeKit manifest and native files. The only direct dependency of ForgeKit is `apple/swift-nio`. Its allowed transitive packages are `swift-atomics`, `swift-collections` and `swift-system`, all from Apple on GitHub.
+
+`AggregateProbe` uses only the `ForgeKit` product. `CompatCProbe` uses the compatibility products, including C and, on macOS, Objective-C and TunForge. Both run in Debug and Release with `-Xswiftc -warnings-as-errors`. macOS checks two start/stop cycles each for the runtime and stack. Linux checks private log output from both Swift and C. Progress goes to stderr and the JSON report goes to stdout.
 
 ## Acceptance Verification Record
 
-The table below distinguishes the pinned standalone upstream repository state from verification performed in the destination `ForgeKit` monorepo:
+The table records the original imports and local macOS checks. Verify hosted CI and external consumer results separately for each candidate SHA.
 
 | Module | Original Upstream Repo Record | Destination `ForgeKit` Monorepo Record |
 |---|---|---|
-| `ForgeBase` / `ForgeBaseC` | Pinned `main` at `9c4a6cf944740039d5c465494a64fc07bd02c251`; historical tags `v0.3.0`, `v0.2.1`, `v0.2.0`, `0.1.0`, `0.0.1`; tracked in `CoderQuinn/ForgeBase#13` and `#17`. | Imported in Batch 1; full upstream tests plus non-zero-offset `[1, 2, 3, 4]` `payloadBuffer` and portable `IPv4Address` checks verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. Linux CI and remote GitHub consumer run after push. |
-| `ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC` | Pinned `main` at `d06cb6c6eaae9b1101e63056de1831eaae74348a`; historical tags `0.2.0`, `0.1.0`; tracked in `CoderQuinn/ForgeLogKit#18`. | Imported in Batch 2 with `ForgeLogKitCTestSupport`, `ObjCRedactionHarness/canaries.json`, redaction, structured fields, C/ObjC concurrency teardown tests, and portable Linux C/Swift isolation; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. Linux CI and remote GitHub consumer run after push. |
-| `TunForge` / `TunForgeCore` / `Lwip` | Pinned `main` at `f6c3fdc5aba3f4ffbfc7ed8d311c2376b9ff7994`; historical tags `v0.5.1`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `0.0.4`, `0.0.3`, `0.0.1`; tracked in `CoderQuinn/TunForge#88`. | Single copy imported in Batch 3 with vendored lwIP `src` + `custom`, macros, header search paths, excludes, all `TunForgeCoreTests` (ObjC repeatable start/stop & TCP) and `TunForgeTests` (Swift), and lwIP/NetBSD `NOTICE` clauses; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. iOS CI build and remote GitHub consumer run after push. |
-| `EchoForge` | Pinned `main` at `ba418ae2c9aff5971f6ad399415af57f45e3b9c3`; historical tags `v0.4.0`, `v0.3.0`, `0.2.0`, `0.1.0`; tracked in `CoderQuinn/EchoForge#50`. | Imported in Batch 4 with Swift 6 strict concurrency fixes, `FORGELOG_DISABLED` Release macro, public `apple/swift-nio` dependency only, bounded failure/shutdown, and full `EchoForgeTests`; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. Linux CI and remote GitHub consumer run after push. |
-| `ForgeRuleCore` (`GeoMMDBBridge`, `libmaxminddb`) | Pinned `main` at `d4222f61b9d2cc0121c6a33eabe1dfef4637d4f5`; no prior release tags; tracked in `CoderQuinn/ForgeRuleCore#16`. | Inner `Sources/` and `Tests/` imported in Batch 5 with `GeoMMDBBridge`, `libmaxminddb` (`maxminddb.c`, `data-pool.c`, macros, Apache-2.0), `Fixtures` (MIT), MMDB `214.78.120.1 -> US`, bad rule diagnostics, missing data errors, and zero nested manifests or legacy dependencies; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. Linux CI and remote GitHub consumer run after push. |
+| `ForgeBase` / `ForgeBaseC` | Pinned `main` at `9c4a6cf944740039d5c465494a64fc07bd02c251`; historical tags `v0.3.0`, `v0.2.1`, `v0.2.0`, `0.1.0`, `0.0.1`; tracked in `CoderQuinn/ForgeBase#13` and `#17`. | Imported in Batch 1; full upstream tests plus non-zero-offset `[1, 2, 3, 4]` `payloadBuffer` and portable `IPv4Address` checks verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. |
+| `ForgeLogKit` / `ForgeLogKitC` / `ForgeLogKitOC` | Pinned `main` at `d06cb6c6eaae9b1101e63056de1831eaae74348a`; historical tags `0.2.0`, `0.1.0`; tracked in `CoderQuinn/ForgeLogKit#18`. | Imported in Batch 2 with `ForgeLogKitCTestSupport`, `ObjCRedactionHarness/canaries.json`, redaction, structured fields, C/ObjC concurrency teardown tests, and portable Linux C/Swift isolation; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. |
+| `TunForge` / `TunForgeCore` / `Lwip` | Pinned `main` at `f6c3fdc5aba3f4ffbfc7ed8d311c2376b9ff7994`; historical tags `v0.5.1`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `0.0.4`, `0.0.3`, `0.0.1`; tracked in `CoderQuinn/TunForge#88`. | Single copy imported in Batch 3 with vendored lwIP `src` + `custom`, macros, header search paths, excludes, all `TunForgeCoreTests` (ObjC repeatable start/stop & TCP) and `TunForgeTests` (Swift), and lwIP/NetBSD `NOTICE` clauses; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. |
+| `EchoForge` | Pinned `main` at `ba418ae2c9aff5971f6ad399415af57f45e3b9c3`; historical tags `v0.4.0`, `v0.3.0`, `0.2.0`, `0.1.0`; tracked in `CoderQuinn/EchoForge#50`. | Imported in Batch 4 with Swift 6 strict concurrency fixes, `FORGELOG_DISABLED` Release macro, public `apple/swift-nio` dependency only, bounded failure/shutdown, and full `EchoForgeTests`; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. |
+| `ForgeRuleCore` (`GeoMMDBBridge`, `libmaxminddb`) | Pinned `main` at `d4222f61b9d2cc0121c6a33eabe1dfef4637d4f5`; no prior release tags; tracked in `CoderQuinn/ForgeRuleCore#16`. | Inner `Sources/` and `Tests/` imported in Batch 5 with `GeoMMDBBridge`, `libmaxminddb` (`maxminddb.c`, `data-pool.c`, macros, Apache-2.0), `Fixtures` (MIT), MMDB `214.78.120.1 -> US`, bad rule diagnostics, missing data errors, and zero nested manifests or legacy dependencies; verified in Debug (with coverage) and Release (`-Xswiftc -warnings-as-errors`) on Apple macOS. |
