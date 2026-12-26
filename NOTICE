@@ -15,3 +15,11 @@ Consolidated First-Party Components (Apache-2.0)
    - Tracking issues: CoderQuinn/ForgeBase#13, CoderQuinn/ForgeBase#17
    - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
    - License: Apache License, Version 2.0
+
+2. ForgeLogKit, ForgeLogKitC, ForgeLogKitOC, and ForgeLogKitCTestSupport
+   - Upstream repository: https://github.com/CoderQuinn/ForgeLogKit
+   - Imported commit: d06cb6c6eaae9b1101e63056de1831eaae74348a
+   - Historical tags: 0.2.0, 0.1.0
+   - Tracking issue: CoderQuinn/ForgeLogKit#18
+   - Attribution: Copyright (c) CoderQuinn (MagicianQuinn)
+   - License: Apache License, Version 2.0
