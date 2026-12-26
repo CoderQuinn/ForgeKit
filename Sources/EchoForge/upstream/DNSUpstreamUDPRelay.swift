@@ -63,18 +63,26 @@ public final class DNSUpstreamUDPRelay: DNSUpstream, @unchecked Sendable {
         }
 
         let bootstrap = DatagramBootstrap(group: eventLoop)
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(
-                        UDPRelayInbound { [weak self] envelope in
-                            self?.onRead(envelope)
-                        }
-                    )
-                }
-            }
+            .channelInitializer(makeChannelInitializer())
         return bootstrap.bind(host: "0.0.0.0", port: 0).map { [weak self] ch in
-            self?.channel = ch
-            EFLog.info("upstream relay started -> \(self?.upstream.host ?? "-"):\(self?.upstream.port ?? 0)")
+            guard let self else {
+                ch.close(promise: nil)
+                return
+            }
+            self.channel = ch
+            EFLog.info("upstream relay started -> \(self.upstream.host):\(self.upstream.port)")
+        }
+    }
+
+    func makeChannelInitializer() -> @Sendable (Channel) -> EventLoopFuture<Void> {
+        // Neither the bootstrap nor the installed handler should keep the relay alive.
+        let receive: @Sendable (AddressedEnvelope<ByteBuffer>) -> Void = { [weak self] envelope in
+            self?.onRead(envelope)
+        }
+        return { channel in
+            channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(UDPRelayInbound(receive))
+            }
         }
     }
 
