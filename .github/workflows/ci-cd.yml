@@ -97,21 +97,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild build \
-            -scheme ForgeKit \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath .build/xcode-ios \
-            CODE_SIGNING_ALLOWED=NO \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+          for config in Debug Release; do
+            log="${RUNNER_TEMP}/xcode-ios-${config}.log"
+            # Xcode suppresses warnings for external packages. Append the flag only
+            # in the ForgeKit project, preserving each target's SwiftPM flags.
+            xcodebuild build \
+              -scheme ForgeKit \
+              -configuration "$config" \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath .build/xcode-ios \
+              CODE_SIGNING_ALLOWED=NO \
+              'OTHER_SWIFT_FLAGS=$(inherited) $(CI_SWIFT_FLAGS_$(PROJECT_NAME))' \
+              CI_SWIFT_FLAGS_ForgeKit=-warnings-as-errors | tee "$log"
 
-          xcodebuild build \
-            -scheme ForgeKit \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath .build/xcode-ios \
-            CODE_SIGNING_ALLOWED=NO \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+            # Fail closed if Xcode changes project naming or flag expansion.
+            for module in ForgeKit ForgeBase ForgeLogKit EchoForge ForgeRuleCore TunForge; do
+              if ! grep -Eq "builtin-SwiftDriver -- .* -module-name ${module} (.* )?-warnings-as-errors( |$)" "$log"; then
+                echo "::error::Missing -warnings-as-errors for ${module} (${config}) in Swift driver commands."
+                exit 1
+              fi
+            done
+          done
 
   linux:
     name: Linux (Swift 6.4.4)
