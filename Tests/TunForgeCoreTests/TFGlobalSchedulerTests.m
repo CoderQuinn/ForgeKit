@@ -18,11 +18,40 @@
 - (instancetype)initPrivate;
 @end
 
+@interface TFTunForgeLog (TunForgeCoreTests)
++ (void)setEnabled:(BOOL)enabled;
+@end
+
+// Observe conversion at the logging boundary without relying on OS log visibility.
+@interface TFLogMessageProbe : NSString
+@property (nonatomic) NSUInteger conversions;
+@end
+
+@implementation TFLogMessageProbe
+- (NSUInteger)length { return 1; }
+- (unichar)characterAtIndex:(NSUInteger)index { return [@"x" characterAtIndex:index]; }
+- (const char *)UTF8String {
+    self.conversions++;
+    return "x";
+}
+@end
+
 @implementation TFGlobalSchedulerTests
 
 - (void)setUp {
     [super setUp];
     [TFTCPConnectionTestEnvironment installOnce];
+}
+
+- (void)testDefaultConstructionCannotReplaceSharedScheduler {
+    TFGlobalScheduler *scheduler = TFGlobalScheduler.shared;
+#if defined(NS_BLOCK_ASSERTIONS)
+    XCTAssertNil([[TFGlobalScheduler alloc] init]);
+#else
+    XCTAssertThrowsSpecificNamed([[TFGlobalScheduler alloc] init], NSException,
+                                 NSInternalInconsistencyException);
+#endif
+    XCTAssertEqual(scheduler, TFGlobalScheduler.shared);
 }
 
 - (void)testPacketsQueueKey_isBoundInsidePacketsPerform {
@@ -69,7 +98,18 @@
     [TFGlobalScheduler.shared packetsPerformSync:^{
         TFTunForgeLogLevel coreLevel = [TFTunForgeLog level];
         tf_lwip_log_level_t lwipLevel = tf_log_get_level();
+        XCTAssertEqual(coreLevel, TFTunForgeLogLevelWarn);
+        XCTAssertEqual(lwipLevel, TF_LWIP_LOG_LEVEL_WARN);
         @try {
+            TFLogMessageProbe *probe = [TFLogMessageProbe new];
+            [TFTunForgeLog debug:probe];
+            XCTAssertEqual(probe.conversions, 0UL);
+            [TFTunForgeLog setEnabled:NO];
+            [TFTunForgeLog warn:probe];
+            XCTAssertEqual(probe.conversions, 0UL);
+            [TFTunForgeLog setEnabled:YES];
+            [TFTunForgeLog warn:probe];
+            XCTAssertEqual(probe.conversions, 1UL);
             [TFTunForgeLog setLevel:TFTunForgeLogLevelDebug];
             tf_log_set_level(TF_LWIP_LOG_LEVEL_OFF);
             [TFTunForgeLog initializeLogging];
@@ -87,7 +127,13 @@
             lwip_platform_log("packet %s, %u bytes", "ACK", 40u);
             XCTAssertEqual([TFTunForgeLog level], TFTunForgeLogLevelOff);
             XCTAssertEqual(tf_log_get_level(), TF_LWIP_LOG_LEVEL_INFO);
+
+            // Reusing the original subsystem should reset only the C log policy.
+            tf_log_init("TunForge.lwip");
+            XCTAssertEqual(tf_log_get_level(), TF_LWIP_LOG_LEVEL_WARN);
+            XCTAssertEqual([TFTunForgeLog level], TFTunForgeLogLevelOff);
         } @finally {
+            [TFTunForgeLog setEnabled:YES];
             tf_log_set_level(lwipLevel);
             [TFTunForgeLog setLevel:coreLevel];
         }

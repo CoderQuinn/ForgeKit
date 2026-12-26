@@ -51,6 +51,30 @@
     }];
 }
 
+- (void)testWriteBytes_invalidLengthsAreRejectedBeforeSending {
+    [TFGlobalScheduler.shared packetsPerformSync:^{
+        struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();
+        XCTAssertNotEqual(pcb, NULL);
+        if (!pcb) return;
+        TFTCPConnection *conn = [[TFTCPConnection alloc] initWithTCPPcb:pcb];
+        [conn markActive];
+        NSData *buffer = [NSMutableData dataWithLength:(NSUInteger)UINT16_MAX + 1];
+        for (NSNumber *size in @[ @0, @(buffer.length) ]) {
+            NSUInteger length = size.unsignedIntegerValue;
+#if defined(NS_BLOCK_ASSERTIONS)
+            TFTCPWriteResult result = [conn writeBytes:buffer.bytes length:length];
+            XCTAssertEqual(result.status, TFTCPWriteOverflow);
+            XCTAssertEqual(result.written, 0UL);
+#else
+            XCTAssertThrowsSpecificNamed([conn writeBytes:buffer.bytes length:length],
+                                         NSException, NSInternalInconsistencyException);
+#endif
+        }
+        XCTAssertEqual([conn writeBytes:buffer.bytes length:1].status, TFTCPWriteOK);
+        [conn abort];
+    }];
+}
+
 - (void)testUnacknowledgedWrites_applyBackpressureWithoutAborting {
     [TFGlobalScheduler.shared packetsPerformSync:^{
         struct tcp_pcb *pcb = TFTCPConnectionTestingCreateSyntheticEstablishedPCB();

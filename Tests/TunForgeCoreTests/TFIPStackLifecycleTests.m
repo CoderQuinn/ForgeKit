@@ -12,6 +12,7 @@
 
 enum {
     kTFIPTCPFlagSYN = 0x02,
+    kTFIPTCPFlagRST = 0x04,
     kTFIPTCPFlagACK = 0x10,
 };
 
@@ -146,7 +147,7 @@ static uint32_t TFIPLifeAddr(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
             uint8_t flags = 0;
             XCTAssertTrue(TFIPPacketParseTCP(reset, NULL, NULL, NULL, &port, NULL, NULL, &flags));
             XCTAssertEqual(port, 45112);
-            XCTAssertNotEqual(flags & 0x04, 0);
+            XCTAssertNotEqual(flags & kTFIPTCPFlagRST, 0);
         }
     }];
 }

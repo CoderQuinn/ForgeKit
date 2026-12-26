@@ -5,6 +5,7 @@
 
 #import "TFTCPConnectionTestEnvironment.h"
 #import "TunForgeCore.h"
+#import "tf_lwip_log.h"
 
 @implementation TFTCPConnectionTestEnvironment
 
@@ -16,6 +17,8 @@
         [[TFGlobalScheduler shared] configureWithPacketsQueue:pq connectionsQueue:cq];
 
         [TFGlobalScheduler.shared packetsPerformSync:^{
+            // Early diagnostics must be harmless before the host initializes logging.
+            lwip_platform_log("scheduler ready");
             [TFTunForgeLog initializeLogging];
             (void)[TFIPStack defaultStack];
             [[TFIPStack defaultStack] start];
